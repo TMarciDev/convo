@@ -1,0 +1,91 @@
+"""Download EUR-Lex HTML documents by CELEX number and language."""
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+from urllib.error import URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+SPARQL_URL = "https://publications.europa.eu/webapi/rdf/sparql?"
+
+
+def resolve_celex(celex):
+	query = (
+		"SELECT DISTINCT ?work WHERE { ?work "
+		"<http://publications.europa.eu/ontology/cdm#work_id_document> "
+		f'"celex:{celex}"^^<http://www.w3.org/2001/XMLSchema#string> '
+		"} LIMIT 2"
+	)
+	url = SPARQL_URL + urlencode({"query": query, "format": "application/sparql-results+json"})
+	with urlopen(url, timeout=30) as response:
+		results = json.load(response)["results"]["bindings"]
+	if len(results) != 1:
+		raise ValueError(f"expected one CELLAR document for {celex}, found {len(results)}")
+	work = results[0]["work"]["value"]
+	if not work.startswith("http://publications.europa.eu/resource/cellar/"):
+		raise ValueError("unexpected CELLAR document URL")
+	return work.replace("http://", "https://", 1)
+
+
+def celex_number(value):
+	if not re.fullmatch(r"[A-Za-z0-9()\-]+", value):
+		raise argparse.ArgumentTypeError("invalid CELEX number: " + value)
+	return value.upper()
+
+
+def language_code(value):
+	if not re.fullmatch(r"[A-Za-z]{2}", value):
+		raise argparse.ArgumentTypeError("language must be a two-letter code: " + value)
+	return value.upper()
+
+
+def main(argv=None):
+	parser = argparse.ArgumentParser(description=__doc__)
+	parser.add_argument("celex", nargs="+", type=celex_number, help="one or more CELEX numbers")
+	parser.add_argument(
+		"-l", "--languages", nargs="+", required=True, type=language_code,
+		help="one or more two-letter language codes, e.g. HU EN",
+	)
+	args = parser.parse_args(argv)
+
+	DATA_DIR.mkdir(parents=True, exist_ok=True)
+	failed = False
+	for celex in args.celex:
+		try:
+			url = resolve_celex(celex)
+		except (OSError, URLError, ValueError, KeyError) as error:
+			print(f"Failed to resolve {celex}: {error}", file=sys.stderr)
+			failed = True
+			continue
+		for language in args.languages:
+			destination = DATA_DIR / f"{celex}_{language}.html"
+			try:
+				request = Request(url, headers={
+					"User-Agent": "EUR-Lex downloader/1.0",
+					"Accept": "application/xhtml+xml",
+					"Accept-Language": language.lower(),
+				})
+				with urlopen(request, timeout=30) as response:
+					if response.status != 200:
+						raise OSError(f"unexpected HTTP status {response.status}")
+					if response.headers.get_content_type() not in ("application/xhtml+xml", "text/html"):
+						raise OSError("response is not HTML")
+					content = response.read()
+				if not content:
+					raise OSError("empty response")
+				destination.write_bytes(content)
+				print(f"Downloaded {url} -> {destination}")
+			except (OSError, URLError) as error:
+				print(f"Failed {celex} ({language}): {error}", file=sys.stderr)
+				failed = True
+
+	return 1 if failed else 0
+
+
+if __name__ == "__main__":
+	sys.exit(main())
