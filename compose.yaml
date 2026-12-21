@@ -1,0 +1,34 @@
+services:
+  chroma:
+    image: chromadb/chroma:1.5.9
+    ports:
+      - "8010:8000"
+    volumes:
+      - ./data/chroma:/data
+
+  phoenix:
+    image: arizephoenix/phoenix:23.2.0
+    ports:
+      - "6006:6006"
+    environment:
+      PHOENIX_WORKING_DIR: /mnt/data
+      PHOENIX_ENABLE_AUTH: "false"  # local stack, no login
+    volumes:
+      - ./data/phoenix:/mnt/data
+
+  # On demand: docker compose run --rm ingest <run>
+  ingest:
+    build: ./ingest
+    profiles: [on-demand]
+    depends_on: [chroma]  # not phoenix: run would sometimes recreate it; ingest stops with an error if it is down
+    environment:
+      CHROMA_HOST: chroma
+      CHROMA_PORT: "8000"
+      PHOENIX_COLLECTOR_ENDPOINT: http://phoenix:6006/v1/traces  # OTLP over HTTP; Phoenix's gRPC port refuses other containers
+      HF_HOME: /app/data/cache/huggingface  # the tokenizer, downloaded once
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./data:/app/data
+      - ./experiments:/app/experiments

@@ -50,48 +50,100 @@ It describes the target, not the progress. It changes only when we agree to chan
 | `backend` | 8000 | always | yes |
 | `mcp` | 8001 | always | yes (same image as `backend`, different command) |
 | `frontend` | 8501 | always | yes |
-| `chunker` | none | on demand: `docker compose run --rm chunker`, after `chroma` is up | yes |
+| `ingest` | none | on demand: `docker compose run --rm ingest <run>`, after `chroma` and `phoenix` are up (it stops with an error if Phoenix is down) | yes |
 | `eval` | none | on demand (phase 2) | yes |
 
-### Configuration
+### Configuration: experiment files
 
 - `.env` holds only the secrets (API keys).
-- **Run config files:** everything else is in `config/backend.yaml` and `config/chunker.yaml`. They are mounted into the containers, so editing them needs no rebuild.
-- **The backend re-reads its file on every request.** A model, prompt or collection can therefore be switched between runs without a restart.
+- **Everything else is in experiment files, of two kinds**, because they change at different speeds and cost:
 
-`config/backend.yaml` holds:
-- the LLM: base URL, model and temperature;
-- the embedding model: base URL and model;
-- the active Chroma collection;
-- the retrieval settings: top-k (8) and the token cap (3,000);
-- the number of citation retries (1) and the most sub-questions (4);
-- one prompt per LLM node.
+| | Ingest config | Serving config |
+|---|---|---|
+| File | `experiments/ingest/<run>.yaml`; its name is the run's name | `experiments/serving/<name>.yaml`; the active one is named in `experiments/active.txt` |
+| Holds | the act (CELEX number and language); optionally, the articles to keep (a minimal dataset for fast development; all articles if left out); the chunk token limit (512); the embedding model (base URL, model, tokenizer); the LLM for the article analysis (base URL, model, temperature) and its prompt; how many questions per article | the run to serve; the LLM (base URL, model, temperature); the retrieval settings: top-k (8) and the token cap (3,000); the citation retries (1) and the most sub-questions (4); one prompt per LLM node |
+| Changing it means | a new run: chunking, embedding, questions and toolbox are built again | nothing: the backend re-reads it on every request, so it takes effect on the next question, without a restart |
+| Read by | `ingest` | `backend` and `mcp` |
 
-### Data: the chunker
+- **The serving config names only the run.** The backend takes the collections (`chunks-<run>`, `questions-<run>`), the toolbox and the embedding model from that run, so the query is always embedded with the collection's model.
+- **Usually there is one file of each kind**, changed as the project evolves, and git history keeps its versions. When two ideas compete, both files sit side by side, so they can be compared and mixed.
+- **Mounted, not built in:** `experiments/` is mounted into the containers, so editing a file needs no rebuild.
 
-A command-line service, built with LangChain. A run is one chain:
+Every change to an experiment, and its numbers before and after, is recorded in `docs/EXPERIMENTS.md`.
 
-1. Download the act, given its CELEX number.
-2. Parse and chunk it, using the existing structural splitter from `src/chunking.py`.
-3. For each chunk, generate two questions: one in the regulation's wording and one in everyday wording.
-4. Embed the chunks into a new Chroma collection, which takes the run's name.
-5. Write the archive.
+**The tokenizer must match the embedding model.** The ingest pipeline measures the token limit locally with the tokenizer named in the ingest config, because the embedding APIs do not return token counts. Each model family splits text differently (Qwen3 needs about 1.7 times as many tokens as XLM-RoBERTa for the same Hungarian text), so a mismatched tokenizer makes the limit only approximate. When the embedding model changes, set `tokenizer` to the Hugging Face repository of the same model, for example:
+
+| Embedding model | `tokenizer` |
+|---|---|
+| `@cf/qwen/qwen3-embedding-0.6b` (Cloudflare), `qwen3-embedding:0.6b` (Ollama) | `Qwen/Qwen3-Embedding-0.6B` |
+| Qwen3-Embedding 4B or 8B | `Qwen/Qwen3-Embedding-4B` or `-8B` (the same tokenizer) |
+| BGE-M3 | `BAAI/bge-m3` |
+
+The tokenizer is downloaded once into `data/cache/`. Its speed does not depend on the model's size.
+
+### Data: the ingest pipeline (LangGraph)
+
+A command-line service, `docker compose run --rm ingest <run>`, that reads `experiments/ingest/<run>.yaml`. A run is one LangGraph graph. Its LLM calls are LangChain chains (prompt, model, structured output).
+
+```
+fetch ──▶ parse ──Send, one per article──▶ analyse ──▶ validate ──┐
+                         └───────────────▶ chunk ─────────────────┤
+                                                                  ▼
+                                                     embed ──▶ archive ──▶ END
+```
+
+| Node | Does | Kind |
+|---|---|---|
+| `fetch` | Finds the act in `data/sources/`, or downloads it by its CELEX number. If the download fails, the run stops with an error. | Deterministic |
+| `parse` | Splits the act into articles, with their titles and divisions. | Deterministic |
+| `analyse` | Runs once per article, in parallel. The LLM returns, as structured output: questions about the article, half in the regulation's wording and half in everyday wording, 2 per started 500 tokens of the article (measured with the embedding tokenizer), at least 2 and at most 10; and the tool entries the article supports, if any (see "Toolbox"). Its output is capped, and an article is retried up to 3 times, because the model sometimes loops. | LLM, structured output |
+| `validate` | Checks every tool entry against the article text: each number it extracted must appear in the paragraph it cites. A mismatch stops the run. | Deterministic |
+| `chunk` | Runs once per article. Chunks it with the structural splitter, which decides whether it needs splitting. A chunk is never cut inside a legal unit, so never mid-word. | Deterministic |
+| `embed` | Embeds the chunks into `chunks-<run>` and the questions into `questions-<run>`. | Embedding model |
+| `archive` | Writes the run archive. | Deterministic |
+
+**Phoenix is the hub:** each run is one trace, with a span per node and per article, including every LLM call's input, output, tokens and time. The graph can also be drawn as a Mermaid diagram for the README.
 
 Each run is archived in git, and that archive is the source of truth. Chroma only serves it.
 
 ```
-data/runs/<run-name>/      # same name as the Chroma collection, e.g. structural-512
-  chunker.yaml             # copy of the settings used, so the run can be reproduced
-  chunks.jsonl             # id, article, refs, text
-  questions.jsonl          # id, chunk_id, article, refs, kind (formal | everyday), question
+data/runs/<run>/           # e.g. structural-512
+  ingest.yaml              # copy of the ingest config used, so the run can be reproduced
+  act.json                 # celex, full title, short title
+  chunks.jsonl             # id (<celex>:<article>:<n>), path (act, act_title, divisions), article, article_title, refs, text
+  questions.jsonl          # id (<celex>:<article>:q<n>), article, kind (formal | everyday), question
+  toolbox.yaml             # the tool entries, each with its kind, data, sources and a `reviewed` flag
   NOTES.md                 # written by hand: how it differs from the previous run, and its results
 ```
 
-- **One collection per experiment.** The same data never appears twice in one collection.
-- **No overwriting:** the chunker refuses to overwrite an existing run or collection, so each experiment needs a new name.
-- **The backend's run config names the active collection.**
-- **The collection records its embedding model.** The backend refuses a collection whose model differs from the configured one.
-- **The generated questions serve phase 2.** They are used for the context relevance test and as load test queries.
+- **Each chunk carries its path:** the act (CELEX number and short title), its divisions (fejezet, szakasz), the article number and title, and the refs inside it.
+- **What gets embedded:** the short title, the divisions and the chunk text. The token limit applies to the chunk text alone, measured with the embedding model's tokenizer.
+- **Questions are per article,** labelled with the article they came from. Phase 2 measures retrieval at article level with them, and uses them as load test queries.
+- **Collections are named `<kind>-<variant>`**, for example `chunks-structural-512` and `questions-structural-512`. Later sources follow the same pattern, such as `chunks-amendment-2026-1744`. They may move to another database after phase 2.
+- **The same data never appears twice in one collection.**
+- **No overwriting:** the pipeline refuses to overwrite an existing run or collection, so each experiment needs a new run name.
+- **A collection records its embedding model,** and the backend embeds queries with it.
+
+### Toolbox
+
+The architecture has room for tools on several topics. A **tool kind** is code: a Pydantic schema for its data and a deterministic function that uses the data. A **toolbox entry** is data: what the LLM extracted from one article for one kind.
+
+- The `analyse` node shows the LLM the kinds and their schemas, and the LLM decides which, if any, an article supports.
+- The entries go into the run's `toolbox.yaml`. Each entry has `reviewed: false` until a person checks it against the text and sets it to `true`.
+- **The backend loads only reviewed entries.** It builds one LangChain tool per kind, from all the reviewed entries of that kind.
+- The kinds live in a shared `toolbox/` package, used by both `ingest` and `backend`.
+- **Phase 1 has one kind,** `fine_calculator`. Later kinds could be, for example, an applicability-date lookup (Article 113) or a definition lookup (Article 3).
+
+### Storage
+
+All state is in bind mounts under `data/`, so it can be inspected and survives `docker compose down`:
+
+| Folder | Holds | In git |
+|---|---|---|
+| `data/sources/` | downloaded acts | no |
+| `data/runs/` | run archives | yes |
+| `data/chroma/` | the Chroma database | no |
+| `data/phoenix/` | Phoenix traces | no |
 
 ### Backend (FastAPI)
 
@@ -100,7 +152,7 @@ data/runs/<run-name>/      # same name as the Chroma collection, e.g. structural
   - The client sends a question.
   - The server streams one message per finished graph node (the node name and its output), then the final answer as markdown.
 - **Concurrency:** the LangGraph run is synchronous and is moved off the event loop with Starlette's `run_in_threadpool` (and `iterate_in_threadpool` for the stream), so several runs can go at once.
-- **Tracing:** Phoenix collects traces through OpenInference's LangChain instrumentation (`phoenix.otel.register(auto_instrument=True)`). This takes a few lines at startup, in both the backend and the chunker.
+- **Tracing:** Phoenix collects traces through OpenInference's LangChain instrumentation (`phoenix.otel.register(auto_instrument=True)`). This takes a few lines at startup, in both the backend and the ingest pipeline.
 
 ### MCP server
 
@@ -140,14 +192,14 @@ The state holds the question, the route, the sub-questions, the tool calls with 
 
 ### Tools
 
-One file per tool in `tools/`.
+| Tool | Input | Output | From |
+|---|---|---|---|
+| `search_ai_act` | A query in Hungarian | The retrieved articles and chunks, with references and scores. It runs the RAG subgraph. | `backend/app/tools/` |
+| `calculate_max_fine` | The breach tier, the worldwide annual turnover in EUR (optional) and the company size | The maximum fine, the rule applied and the articles. If the turnover is missing, it returns the missing input instead of a number. | the toolbox, kind `fine_calculator` |
 
-| Tool | Input | Output |
-|---|---|---|
-| `search_ai_act` | A query in Hungarian | The retrieved articles and chunks, with references and scores. It runs the RAG subgraph. |
-| `calculate_max_fine` | The breach tier, the worldwide annual turnover in EUR (optional) and the company size | The maximum fine, the rule applied and the articles. If the turnover is missing, it returns the missing input instead of a number. |
+`calculate_max_fine` is not retrieval, and no LLM does its arithmetic. The LLM picks the inputs from the question, and the kind's function computes the result from the reviewed entries. Each tier in an entry holds a fixed cap, a percentage of turnover, the rule per company size (the higher or the lower of the two amounts) and its source paragraph.
 
-`calculate_max_fine` is not retrieval. Its rules are written in code, and each rule cites its article:
+What the reviewed entries must say, as the AI Act states it (the calculator's tests check these cases):
 
 | Tier | Fixed cap | % of turnover | Source |
 |---|---|---|---|
@@ -167,7 +219,7 @@ One file per tool in `tools/`.
 A separate LangGraph subgraph, called through `search_ai_act`:
 
 1. `embed`: embeds the query.
-2. `search`: queries the active Chroma collection for the top-k chunks.
+2. `search`: queries the served run's `chunks-<run>` collection for the top-k chunks.
 3. `assemble`:
    - Groups hits by article, keeping the best score per article.
    - Drops a hit whose text is already inside a higher-ranked one.
@@ -175,7 +227,7 @@ A separate LangGraph subgraph, called through `search_ai_act`:
 
 ### Models
 
-As in `DECISIONS.md` (2026-12-20): the LLM is Gemma 4 and the embedding model is Qwen3-Embedding 0.6B. All models are reached through the OpenAI-compatible API, with the LangChain OpenAI classes. The run config chooses cloud or local Ollama. Tests use LangChain's fake chat model and a fake embedder, so they need no network.
+As in `DECISIONS.md` (2026-12-20): the LLM is Gemma 4 and the embedding model is Qwen3-Embedding 0.6B. All models are reached through the OpenAI-compatible API, with the LangChain OpenAI classes. The experiment files choose cloud or local Ollama. Tests use LangChain's fake chat model and a fake embedder, so they need no network.
 
 ### Frontend (Streamlit)
 
@@ -197,16 +249,20 @@ As in `DECISIONS.md` (2026-12-20): the LLM is Gemma 4 and the embedding model is
 ```
 compose.yaml
 .env.example                  # secrets only
-config/
-  backend.yaml
-  chunker.yaml
+experiments/
+  active.txt                  # the name of the active serving config
+  ingest/structural-512.yaml  # one ingest config per run
+  serving/baseline.yaml       # one serving config; more only when ideas compete
+toolbox/                      # shared by ingest and backend
+  kinds/                      # fine_calculator.py: schema and function, one file per kind
+  load.py                     # reads toolbox.yaml, keeps the reviewed entries
 backend/
   Dockerfile
   requirements.txt
   app/
     main.py                   # FastAPI: /health, /ws
     mcp_server.py             # MCP server, own port
-    config.py                 # reads backend.yaml
+    config.py                 # reads the active serving config and its run
     models.py                 # LLM and embedder from the config
     graph/
       state.py
@@ -216,26 +272,33 @@ backend/
       state.py
       workflow.py             # wires the RAG subgraph
       nodes/                  # embed.py, search.py, assemble.py
-    tools/                    # search_ai_act.py, calculate_max_fine.py
+    tools/                    # search_ai_act.py, toolbox.py (one tool per kind, from the reviewed entries)
   tests/
 frontend/
   Dockerfile
   requirements.txt
   app.py
   .streamlit/config.toml
-chunker/
+ingest/
   Dockerfile
   requirements.txt
-  chunker/
+  ingest/
     main.py                   # the command: builds one run
-    download.py               # from src/download-eurlex.py
-    chunking.py               # from src/chunking.py
-    questions.py              # the question-generation chain
-    store.py                  # writes the Chroma collection and the archive
+    config.py                 # reads experiments/ingest/<run>.yaml
+    download.py               # finds or downloads an act by CELEX number
+    chunking.py               # the structural splitter
+    store.py                  # writes the Chroma collections and the archive
+    graph/
+      state.py
+      workflow.py             # wires the ingest graph
+      nodes/                  # fetch.py, parse.py, analyse.py, validate.py, chunk.py, embed.py, archive.py
   tests/
-data/
-  sources/                    # downloaded acts
-  runs/                       # one folder per chunking run
+data/                         # bind-mounted, see "Storage"
+  sources/
+  runs/
+  chroma/
+  phoenix/
+research/                     # one-off analyses, using the ingest code
 ```
 
 The README holds only the commands to run the app for now.
@@ -251,12 +314,13 @@ The README holds only the commands to run the app for now.
 
 ## Success criteria for phase 1
 
-1. The unit tests of `backend` and `chunker` pass in their containers. They cover:
+1. The unit tests of `backend` and `ingest` pass in their containers. They cover:
    - the fine calculator, for every tier and company size and where the two caps cross;
    - every route of the main graph, using a fake LLM;
    - the RAG subgraph, using a fake embedder;
+   - the ingest graph, using a fake LLM and a fake embedder;
    - the chunking.
-2. `docker compose run --rm chunker` builds a run: a Chroma collection, plus an archive with two questions per chunk, each pointing to an existing chunk. It also works for a consolidated EUR-Lex act other than the AI Act, given only its CELEX number.
+2. `docker compose run --rm ingest <run>` builds a run: the chunks and questions collections, plus an archive in which every article has questions and the toolbox has `fine_calculator` entries for Articles 99 and 101 that pass validation. The run shows up as one trace in Phoenix. It also works for a consolidated EUR-Lex act other than the AI Act, given only its CELEX number.
 3. `docker compose up`, and then:
    - `http://localhost:8000/health` reports healthy;
    - an MCP client lists the three tools and calls each one;
@@ -267,16 +331,16 @@ The README holds only the commands to run the app for now.
    - Several articles: "Milyen kötelezettségei vannak egy nagy kockázatú MI-rendszer alkalmazójának, és mikortól?"
    - Fine: "Mekkora a maximális bírság egy 2 milliárd eurós árbevételű cégnek tiltott gyakorlatért, és mennyi, ha kkv?"
    - Out of scope: "Mennyi a társasági adó Magyarországon?"
-5. Changing the LLM model in `config/backend.yaml` takes effect on the next question, without a restart.
+5. Changing the LLM model in the active serving config takes effect on the next question, without a restart.
 
 ## Open questions
 
-None for phase 1.
+None at the moment.
 
 ## Later phases
 
 - **Phase 2:** an on-demand `eval` service:
-  - context relevance on the generated questions (recall at 1, 5 and 10, MRR, context tokens);
+  - context relevance on the generated questions, at article level (recall at 1, 5 and 10, MRR, context tokens);
   - 10–20 harder questions scored by an LLM judge, including fine questions with a known correct tier;
   - a load test of 50–200 queries through MCP, reporting latency per node: all of them on the cloud model and a smaller sample on local `gemma4:e4b`;
   - the main bottleneck, and 1–2 concrete optimizations;

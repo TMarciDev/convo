@@ -1,0 +1,4 @@
+# A serving config: the active one is named in experiments/active.txt.
+# See docs/SPEC.md, "Configuration: experiment files". Secrets (the API keys) are in .env.
+
+run: structural-512  # serves chunks-<run>, with the run's embedding model

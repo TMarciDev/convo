@@ -22,9 +22,16 @@ Read these when the task needs them, not by default.
 
 ## Commands
 
-Run from the repository root, in a Python 3.11 virtual environment.
+Run from the repository root. The services run in Docker, see `README.md`.
 
-- Setup: `python -m pip install -r research/requirements.txt` (includes the app's `requirements.txt`)
-- Get the AI Act: `python src/download-eurlex.py 02024R1689-20260727 -l HU`
-- Test: `python -m unittest discover tests` (the AI Act tests are skipped if it is not downloaded)
-- Re-run the article analysis: `python -m nbconvert --to notebook --execute --inplace research/article-analysis.ipynb`
+- Get an act without building a run: `docker compose run --rm --entrypoint python ingest -m ingest.download 02024R1689-20260727 -l HU`
+- Build a run from `experiments/ingest/<run>.yaml`: `docker compose run --rm --build ingest <run>`
+- Test ingest: `docker compose run --rm --build --entrypoint python ingest -m unittest discover -s tests -t .` (the AI Act tests are skipped if it is not in `data/sources/`)
+- Local setup for research, in the Python 3.11 virtual environment `.venv` (activate it in Git Bash with `source .venv/Scripts/activate`): `python -m pip install -r research/requirements.txt`. Not in the global Python, where another `langchain` conflicts with our `langgraph`.
+- Test ingest locally: `python -m unittest discover -s ingest/tests -t ingest`
+- Type-check, with that environment active, before calling a change done: `npx -y pyright ingest` (must report 0 errors)
+- Re-run the article analysis (ask first, it rewrites the saved results): `python -m nbconvert --to notebook --execute --inplace research/article-analysis.ipynb`
+
+Gotchas:
+- `NotebookEdit` clears the outputs of the cell it edits.
+- `ingest` has a Compose profile, so `docker compose up` does not start it.

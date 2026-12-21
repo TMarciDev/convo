@@ -1,0 +1,14 @@
+# An ingest config: its name is the run's name, so a changed config needs a new file.
+# See docs/SPEC.md, "Configuration: experiment files". Secrets (the API keys) are in .env.
+
+embedding:
+  # Cloudflare Workers AI. Local Ollama: http://host.docker.internal:11434/v1 with qwen3-embedding:0.6b
+  base_url: https://api.cloudflare.com/client/v4/accounts/482d61759b9bbc6594f9225bf5d8dbb6/ai/v1
+  model: "@cf/qwen/qwen3-embedding-0.6b"
+  # Must match the model above: it measures the chunk size. See docs/SPEC.md, "The tokenizer must match".
+  tokenizer: Qwen/Qwen3-Embedding-0.6B
+
+chunking:
+  celex: 02016R0679-20160504  # the consolidated GDPR: points set as tables (task 1.4b)
+  language: HU
+  limit: 512  # tokens per chunk, without the path

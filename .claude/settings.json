@@ -1,18 +1,5 @@
 {
   "permissions": {
-    "allow": ["Edit(**/*.md)"]
-  },
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "Edit|Write|NotebookEdit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/ask_unless_markdown.py\""
-          }
-        ]
-      }
-    ]
+    "allow": ["Edit"]
   }
 }

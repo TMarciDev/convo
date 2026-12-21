@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 
-DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+DATA_DIR = Path("data/sources")  # relative to the repository root, or /app in the container
 SPARQL_URL = "https://publications.europa.eu/webapi/rdf/sparql?"
 
 
@@ -44,6 +44,40 @@ def language_code(value):
 	return value.upper()
 
 
+def source_path(celex, language):
+	return DATA_DIR / f"{celex}_{language}.html"
+
+
+def fetch(celex, language):
+	"""Return the act's file in DATA_DIR, downloading it first if it is not there.
+
+	Raises OSError or ValueError if it cannot be downloaded.
+	"""
+	destination = source_path(celex, language)
+	if not destination.exists():
+		download(resolve_celex(celex), language, destination)
+	return destination
+
+
+def download(url, language, destination):
+	request = Request(url, headers={
+		"User-Agent": "EUR-Lex downloader/1.0",
+		"Accept": "application/xhtml+xml",
+		"Accept-Language": language.lower(),
+	})
+	with urlopen(request, timeout=30) as response:
+		if response.status != 200:
+			raise OSError(f"unexpected HTTP status {response.status}")
+		if response.headers.get_content_type() not in ("application/xhtml+xml", "text/html"):
+			raise OSError("response is not HTML")
+		content = response.read()
+	if not content:
+		raise OSError("empty response")
+	destination.parent.mkdir(parents=True, exist_ok=True)
+	destination.write_bytes(content)
+	print(f"Downloaded {url} -> {destination}")
+
+
 def main(argv=None):
 	parser = argparse.ArgumentParser(description=__doc__)
 	parser.add_argument("celex", nargs="+", type=celex_number, help="one or more CELEX numbers")
@@ -53,7 +87,6 @@ def main(argv=None):
 	)
 	args = parser.parse_args(argv)
 
-	DATA_DIR.mkdir(parents=True, exist_ok=True)
 	failed = False
 	for celex in args.celex:
 		try:
@@ -63,23 +96,8 @@ def main(argv=None):
 			failed = True
 			continue
 		for language in args.languages:
-			destination = DATA_DIR / f"{celex}_{language}.html"
 			try:
-				request = Request(url, headers={
-					"User-Agent": "EUR-Lex downloader/1.0",
-					"Accept": "application/xhtml+xml",
-					"Accept-Language": language.lower(),
-				})
-				with urlopen(request, timeout=30) as response:
-					if response.status != 200:
-						raise OSError(f"unexpected HTTP status {response.status}")
-					if response.headers.get_content_type() not in ("application/xhtml+xml", "text/html"):
-						raise OSError("response is not HTML")
-					content = response.read()
-				if not content:
-					raise OSError("empty response")
-				destination.write_bytes(content)
-				print(f"Downloaded {url} -> {destination}")
+				download(url, language, source_path(celex, language))
 			except (OSError, URLError) as error:
 				print(f"Failed {celex} ({language}): {error}", file=sys.stderr)
 				failed = True
