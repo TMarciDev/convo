@@ -9,4 +9,5 @@ def chunk(state: ArticleState, runtime: Runtime[Resources]) -> dict:
 	records = chunk_records(
 		state["celex"], state["act_title"], [state["article"]], runtime.context.count_tokens, state["limit"]
 	)
+	runtime.context.chunked.advance(f"article {state['article'].number}: {len(records)} chunks")
 	return {"chunks": records}

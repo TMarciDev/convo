@@ -1,5 +1,6 @@
 """Check an article's tool entries against its text: every paragraph an entry cites exists, and every number it extracted is in its paragraph."""
 
+import logging
 import re
 
 from langgraph.runtime import Runtime
@@ -10,6 +11,7 @@ from ingest.graph.state import AnalysisState, Resources
 # A number as the act writes it: 35 000 000 (with spaces, also non-breaking), 7, 7,5
 NUMBER = re.compile(r"\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:,\d+)?|\d+(?:,\d+)?")
 LABEL = re.compile(r"\(?(\d+[a-z]?)\)?\s*$")
+logger = logging.getLogger(__name__)
 
 
 def numbers_in(text: str) -> set[float]:
@@ -42,9 +44,12 @@ def validate(state: AnalysisState, runtime: Runtime[Resources]) -> dict:
 	article = state["article"]
 	errors = [error for entry in state["tool_entries"] for error in mismatches(entry, article, runtime)]
 	if not errors:
+		runtime.context.analysed.advance(f"article {article.number}: {len(state['tool_entries'])} tool entries valid")
 		return {"error": ""}
 	error = "; ".join(errors)
 	retries = state["analysis"]["validation_retries"]
+	logger.warning("Article %s: the tool entries do not match the text (%d/%d corrections used): %s",
+		article.number, state["corrections"], retries, error)
 	if state["corrections"] >= retries:
 		raise ValueError(
 			f"Article {article.number}: the tool entries still do not match the text after {retries} corrections: {error}"

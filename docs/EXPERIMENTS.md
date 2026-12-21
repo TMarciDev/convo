@@ -13,6 +13,25 @@ Entry format:
 - Conclusion: keep, revert or investigate, and why
 ```
 
+## 2026-12-21: Do the demo questions get correct answers on the whole act, and do prompt changes fix the failures?
+- Setup: `structural-512-t` (the whole act: 119 articles, 462 chunks, 645 questions) served with `baseline`, `gemma4:31b`; the five phase 1 demo questions in the frontend, one chat each. Then the `decompose`, `research` and `answer` prompts and the `refuse` template were changed in `experiments/serving/baseline.yaml`: sub-questions repeat the question's facts, a "when" part gets its own search, a fine question is not split by company size, the answer starts with a direct answer, uses headings and a table for fines, takes the fine rule only from the calculator, asks for missing data in plain words, and keeps its citations and cautions.
+- Result, before the change:
+  - Exact reference (5. cikk (1) a)): wrong. The chunk was not retrieved (best hit 0.349, the last subparagraph of 5(1)); the bot said so.
+  - Everyday wording (facial recognition at the entrance): partly right. The definitions 3(35) and 3(36), no conclusion, 5(1)(f) missed, half the hits below 0.5.
+  - Several articles (deployer obligations, from when): partly right. Articles 26 and 27 correct; no date, because Article 113 was not retrieved.
+  - Fine (€2bn, then SME): wrong. `decompose` split it into 3 sub-questions, none with both the turnover and the size, so the calculator gave no amount; the answer said the lower amount (€35M) applies to a large company instead of the higher (€140M), and showed `missing: turnover_eur`.
+  - Out of scope: correct.
+- Result, after the change: not measured yet.
+- Conclusion: investigate. The exact reference needs the exact-reference lookup of phase 3, so prompts cannot fix it.
+
+## 2026-12-21: Can the serving graph switch from gemma4 to gpt-oss?
+- Setup: `gpt-oss:120b` in `experiments/serving/baseline.yaml`; the question "mekkora büntetés szabható ki a cégemre?" failed in `analyse` with `ValueError: expected value at line 1 column 1`. Then the `analyse` and `decompose` prompts and schemas were sent to Ollama Cloud models once each, with `with_structured_output`'s default `json_schema` method and with `function_calling` (a scratch script, not committed).
+- Result:
+  - `json_schema`: only `gemma4:31b` returned JSON. `gpt-oss:120b`, `gpt-oss:20b`, `glm-5.3-flash`, `minimax-m3.1-flash`, `mimo-v2.6-flash`, `deepseek-v4.1-flash`, `inkling-2-small`, `nemotron-3-super` and `mistral-large-4` answered in Markdown, so Ollama Cloud does not enforce the schema for them.
+  - `function_calling`: `gemma4:31b`, `glm-5.3-flash`, `mimo-v2.6-flash`, `deepseek-v4.1-flash` and `mistral-large-4` (43 s) passed both. `nemotron-3-super` wrote a garbled word ("gyszertárgyak"). `gpt-oss` (both sizes) and `minimax-m3.1-flash` made no tool call in `decompose`. `inkling-2-small` failed `analyse`.
+  - With both working methods, `gpt-oss:120b` marked "mekkora büntetés szabható ki a cégemre?" out of scope.
+- Conclusion: stay with `gemma4`. Local Ollama enforces the schema itself, which was not tested here.
+
 ## 2026-12-21: Questions for the whole AI Act, at temperature 0.5 and with "Csak magyar szavakat használj."
 - Setup: `docker compose run --rm ingest structural-512-q`: `gemma4:31b`, 2 questions per started 500 tokens (between 2 and 10), temperature 0.5 instead of the mini run's 0.7, and one added line in the prompt.
 - Result:

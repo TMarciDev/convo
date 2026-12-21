@@ -1,6 +1,7 @@
 """Turn chunks into records, embed records into Chroma collections and write the run archive."""
 
 import json
+import logging
 from collections.abc import Callable
 from pathlib import Path
 
@@ -9,8 +10,11 @@ from langchain_chroma import Chroma
 from langchain_core.embeddings import Embeddings
 
 from ingest.chunking import ActTitle, Article, chunk_article
+from shared.log import Progress
 
 RUNS_DIR = Path("data/runs")  # relative to the repository root, or /app in the container
+BATCH = 100  # texts per add_texts call, so that the embedding logs its progress
+logger = logging.getLogger(__name__)
 
 
 def chunk_records(
@@ -39,6 +43,7 @@ def embedded_text(record: dict) -> str:
 
 def ensure_new(client, run: str, collections: list[str]) -> None:
 	"""Refuse to overwrite an existing run archive or collection."""
+	logger.info("Checking that the run %s is new", run)
 	if (RUNS_DIR / run).exists():
 		raise FileExistsError(f"the run archive {RUNS_DIR / run} already exists; choose a new run name")
 	existing = {collection.name for collection in client.list_collections()}
@@ -57,10 +62,15 @@ def write_collection(
 		embedding_function=embeddings,
 		collection_metadata={"hnsw:space": "cosine", **metadata},
 	)
+	progress = Progress(__name__, f"Embedding into {name}")
+	progress.start(len(ids))
 	try:
-		if ids:
-			store.add_texts(texts, metadatas=metadatas, ids=ids)
+		for start in range(0, len(ids), BATCH):
+			end = start + BATCH
+			store.add_texts(texts[start:end], metadatas=metadatas[start:end], ids=ids[start:end])
+			progress.advance(f"up to {ids[min(end, len(ids)) - 1]}", count=len(ids[start:end]))
 	except BaseException:
+		logger.error("Embedding into %s failed; deleting the collection", name)
 		client.delete_collection(name)
 		raise
 
@@ -87,6 +97,7 @@ def write_archive(
 	tool_entries: list[dict],
 ) -> Path:
 	folder = RUNS_DIR / run
+	logger.info("Writing the run archive %s", folder)
 	folder.mkdir(parents=True)
 	(folder / "ingest.yaml").write_text(config_text, encoding="utf-8")
 	act = {"celex": celex, "title": title.full, "short_title": title.short}

@@ -2,10 +2,12 @@
 
 import operator
 from dataclasses import dataclass
-from typing import Annotated, Literal, TypedDict
+from typing import Annotated, Literal, NotRequired, TypedDict
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import BaseTool
+
+from backend.history import Message
 
 Route = Literal["out_of_scope", "single", "multi_part"]
 
@@ -21,6 +23,7 @@ class Resources:
 
 class GraphInput(TypedDict):
 	question: str
+	history: NotRequired[list[Message]]  # the conversation so far, already trimmed (see backend.history)
 
 
 class GraphOutput(TypedDict):

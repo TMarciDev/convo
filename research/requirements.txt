@@ -1,5 +1,6 @@
 -r ../src/ingest/requirements.txt
 -r ../src/backend/requirements.txt
+-r ../src/frontend/requirements.txt
 ipykernel==6.29.5
 matplotlib==3.9.2
 nbconvert==7.16.4

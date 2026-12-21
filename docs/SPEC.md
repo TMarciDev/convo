@@ -32,7 +32,7 @@ It describes the target, not the progress. It changes only when we agree to chan
 ## Behaviour
 
 - Questions and answers are in Hungarian.
-- Each question is answered on its own. The chat history is shown but not used as context.
+- The bot sees the end of the conversation: the last visible messages of the chat (questions and answers), at most 15 and 4,000 characters, whichever is reached first. `analyse` uses them to understand a follow-up question, and `answer` to see what the question refers to. Retrieval and citations still come only from the new question's research.
 - Every claim in an answer cites its source, for example "5. cikk (1) bekezdés a) pont". The bot cites only text it retrieved.
 - If the retrieved text does not answer the question, the bot says so instead of guessing.
 - A question outside the AI Act gets a short refusal that says what the bot covers.
@@ -60,7 +60,7 @@ It describes the target, not the progress. It changes only when we agree to chan
 | | Ingest config | Serving config |
 |---|---|---|
 | File | `experiments/ingest/<run>.yaml`; its name is the run's name | `experiments/serving/<name>.yaml`; the active one is named in `experiments/active.txt` |
-| Holds | the act (CELEX number and language); optionally, the articles to keep (a minimal dataset for fast development; all articles if left out); the chunk token limit (512); the embedding model (base URL, model, tokenizer); the LLM for the article analysis (base URL, model, temperature), its prompt and the descriptions of its structured output, the tool kinds included; how many questions per article; the corrections per article after a failed validation (2) and their prompt | the run to serve; the LLM (base URL, model, temperature); the retrieval settings: top-k (8) and the token cap (3,000); the citation retries (1) and the most sub-questions (4); one prompt per LLM node; the descriptions of the structured output; per tool, its description and the descriptions of its arguments; and the fixed texts (the refusal, the citation warning, and the labels of the tool results the LLMs read) |
+| Holds | the act (CELEX number and language); optionally, the articles to keep (a minimal dataset for fast development; all articles if left out); the chunk token limit (512); the embedding model (base URL, model, tokenizer); the LLM for the article analysis (base URL, model, temperature), its prompt and the descriptions of its structured output, the tool kinds included; how many questions per article; the corrections per article after a failed validation (2) and their prompt | the run to serve; the LLM (base URL, model, temperature); the retrieval settings: top-k (8) and the token cap (3,000); the citation retries (1) and the most sub-questions (4); the history limits (15 messages, 4,000 characters); one prompt per LLM node; the descriptions of the structured output; per tool, its description and the descriptions of its arguments; and the fixed texts (the refusal, the citation warning, and the labels of the tool results the LLMs read) |
 | Changing it means | a new run: chunking, embedding, questions and toolbox are built again | nothing: the backend re-reads it on every request, so it takes effect on the next question, without a restart |
 | Read by | `ingest` | `backend` (also for MCP) |
 
@@ -121,7 +121,7 @@ data/runs/<run>/           # e.g. structural-512
 - **Each chunk carries its path:** the act (CELEX number and short title), its divisions (fejezet, szakasz), the article number and title, and the refs inside it.
 - **What gets embedded:** the short title, the divisions and the chunk text. The token limit applies to the chunk text alone, measured with the embedding model's tokenizer.
 - **Questions are per article,** labelled with the article they came from. Phase 2 measures retrieval at article level with them, and uses them as load test queries.
-- **Collections are named `<kind>-<variant>`**, for example `chunks-structural-512` and `questions-structural-512`. Later sources follow the same pattern, such as `chunks-amendment-2026-1744`. They may move to another database after phase 2.
+- **Collections are named `<kind>-<variant>`**, for example `chunks-structural-512` and `questions-structural-512`. They may move to another database after phase 2.
 - **The same data never appears twice in one collection.**
 - **No overwriting:** the pipeline refuses to overwrite an existing run or collection, so each experiment needs a new run name.
 - **A collection records its embedding model,** and the backend embeds queries with it.
@@ -154,6 +154,7 @@ All state is in bind mounts under `data/`, so it can be inspected and survives `
 - `GET /health`: returns 200 OK, to show that the backend is reachable. It does not check Chroma or the models.
 - `WS /ws`:
   - The client sends `{"question": ...}`, and may send more questions on the same connection.
+  - **The connection is the conversation:** the server keeps its questions and final answers (refusals and warnings included, errors not) while it is open, and gives each new question the newest of them that fit the history limits. A new connection starts with no history.
   - The server streams JSON messages, each with a `type`:
     - `node`: a finished graph node with its output (research once per sub-question), for the steps.
     - `sources`: once research is done, the retrieved articles, merged across all searches: each with its best score and its chunks (id, refs, text).
@@ -169,7 +170,7 @@ All state is in bind mounts under `data/`, so it can be inspected and survives `
 A separate file in the backend code, built with the official MCP Python SDK. The backend process serves it on its own port, 8001, at `/mcp`, over streamable HTTP with one JSON response per request and no sessions. It is used for testing and the load test. It has no texts or tool definitions of its own: each request reads the serving config and exposes the research node's tools as the LLM sees them, and `ask`:
 - `search_ai_act`: the text the LLM gets, and the articles and chunks as structured content.
 - `calculate_max_fine`: the calculation as structured content. An unknown tier is an error that lists the tiers.
-- `ask` (its description in the serving config's `tools.ask`): runs the whole graph and returns the answer with its route, sub-questions, research, check and sources, and its steps, each with the node's output and the seconds since the start.
+- `ask` (its description in the serving config's `tools.ask`): runs the whole graph, with no history, and returns the answer with its route, sub-questions, research, check and sources, and its steps, each with the node's output and the seconds since the start.
 
 ### Main workflow (LangGraph)
 
@@ -191,14 +192,14 @@ analyse ──out of scope──▶ refuse ──▶ END
 
 | Node | Does | Kind |
 |---|---|---|
-| `analyse` | Decides whether the question is about the AI Act and whether it has several parts. | LLM, structured output |
-| `refuse` | Writes the out-of-scope reply. | Template |
+| `analyse` | Decides whether the question is about the AI Act and whether it has several parts, reading it in the light of the history. | LLM, structured output |
+| `refuse` | Replies to a message that is not about the AI Act (a greeting, thanks, "what can you do", an off-topic question) to fit the message and the history, without answering anything off-topic or saying anything about the regulation. Its reply streams like an answer. | LLM |
 | `decompose` | Splits the question into sub-questions that can be answered independently. | LLM, structured output |
 | `research` | Runs once per sub-question, in parallel (LangGraph `Send`). In one round, the LLM chooses the tool calls, which all run, and their results are stored in the state. | LLM with tools |
-| `answer` | Writes the answer from the stored results, with citations. | LLM |
+| `answer` | Writes the answer from the stored results, with citations, seeing the history so it answers what the question refers to. | LLM |
 | `check` | Finds the cited articles in the answer text ("N. cikk", also in lists such as "99. és 101. cikk") and checks that each appears in the tool results: an article that `search_ai_act` returned, or a source of the calculator. On failure it returns to `answer` with the problem, up to the configured number of retries, then the answer goes out with a warning. | Deterministic |
 
-The state holds the question, the route, the sub-questions, the tool calls with their results per sub-question, the draft answer and the check result.
+The state holds the question, the history, the route, the sub-questions, the tool calls with their results per sub-question, the draft answer and the check result.
 
 ### Tools
 
@@ -231,9 +232,9 @@ A separate LangGraph subgraph, called through `search_ai_act`:
 1. `embed`: embeds the query.
 2. `search`: queries the served run's `chunks-<run>` collection for the top-k chunks.
 3. `assemble`:
-   - Groups hits by article, keeping the best score per article.
    - Drops a hit whose text is already inside a higher-ranked one.
    - Caps the result at the configured number of tokens.
+   - Groups hits by article, keeping the best score per article.
 
 ### Models
 
@@ -262,7 +263,7 @@ compose.yaml
 pyrightconfig.json            # imports are rooted at src/
 experiments/
   active.txt                  # the name of the active serving config
-  ingest/structural-512.yaml  # one ingest config per run
+  ingest/structural-512-t.yaml  # one ingest config per run, and structural-512-mini-t.yaml
   serving/baseline.yaml       # one serving config; more only when ideas compete
 src/                          # the running code: one folder per service, each its own package
   shared/                     # mounted into backend and ingest
@@ -333,7 +334,7 @@ The README holds only the commands to run the app for now.
    - an MCP client lists the three tools and calls each one;
    - a run shows up as a trace in Phoenix.
 4. With the real models, these demo questions get a correct, cited answer in the frontend, and the UI shows the steps:
-   - Exact reference: "Mit mond az 5. cikk (1) bekezdés a) pontja?"
+   - Exact reference: "Mit mond az 5. cikk (1) bekezdés a) pontja?" (the search does not find a point by its number, so this one waits for the exact-reference lookup of phase 3; see `EXPERIMENTS.md`, 2026-12-21)
    - Everyday wording: "Használhatok arcfelismerést a munkahelyi beléptetéshez?"
    - Several articles: "Milyen kötelezettségei vannak egy nagy kockázatú MI-rendszer alkalmazójának, és mikortól?"
    - Fine: "Mekkora a maximális bírság egy 2 milliárd eurós árbevételű cégnek tiltott gyakorlatért, és mennyi, ha kkv?"
@@ -353,6 +354,6 @@ None at the moment.
   - the main bottleneck, and 1–2 concrete optimizations;
   - the full README.
 - **Phase 3:**
-  - the recitals and the amending act as separate sources or subagents;
+  - retrieval improvements from `RESEARCH.md`, each kept only if the phase 2 benchmark shows it helps; the exact-reference lookup is among them, and it makes the exact-reference demo question of phase 1 pass;
   - suggested questions from a questions collection.
-- **Phase 4:** retrieval improvements from `RESEARCH.md`, each kept only if the phase 2 benchmark shows it helps.
+- **Phase 4:** more sources: the amending act (EU) 2026/1744 (its change points and recitals) and the recitals of the original act (EU) 2024/1689.

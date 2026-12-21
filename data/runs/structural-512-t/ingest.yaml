@@ -1,6 +1,7 @@
 # An ingest config: its name is the run's name, so a changed config needs a new file.
 # See docs/SPEC.md, "Configuration: experiment files". Secrets (the API keys) are in .env.
-# A minimal dataset for fast development: the beginning of the act and the fine articles.
+# The whole AI Act: every article. The minimal dataset for fast development is structural-512-mini-t.
+# With the toolbox: fine_calculator entries, checked by validate and corrected on a mismatch (task 1.8).
 
 embedding:
   # Cloudflare Workers AI. Local Ollama: http://host.docker.internal:11434/v1 with qwen3-embedding:0.6b
@@ -13,7 +14,6 @@ chunking:
   celex: 02024R1689-20260727  # the consolidated AI Act
   language: HU
   limit: 512  # tokens per chunk, without the path
-  articles: [1, 2, 3, 4, 5, 99, 101]  # only these; leave out for all articles
 
 analysis:
   # Ollama Cloud. Local Ollama: http://host.docker.internal:11434/v1 with gemma4:e4b
@@ -22,6 +22,7 @@ analysis:
   temperature: 0.7  # some variety in the wording
   max_tokens: 4096  # per answer: the model sometimes loops, and this stops it early
   attempts: 3  # per article, so a looping answer is retried
+  validation_retries: 2  # corrections per article when its tool entries do not match the text; then the run stops
   max_concurrency: 8  # articles analysed at the same time
   questions:  # per_block per started block_tokens of the article (embedding tokenizer), between min and max
     per_block: 2
@@ -61,6 +62,22 @@ analysis:
     Minden kérdés önmagában is érthető legyen: ne hivatkozzon „erre a cikkre” vagy a cikk számára. A kérdések a cikk különböző részeire vonatkozzanak, ne ismételjék egymást.
 
     Ha a cikk alapján kitölthető valamelyik eszköz (tool) adatszerkezete, add meg; ha nem, hagyd üresen.
+
+    A cikk:
+
+    {article}
+  # After a failed validation: asks only for the tool entries again.
+  # Placeholders: {act_title}, {article}, {entries} (the ones that failed) and {error}.
+  correction_prompt: |
+    Az alábbi cikk a(z) {act_title} része.
+
+    A cikkből kitöltött eszköz (tool) adatszerkezetek nem egyeznek a cikk szövegével:
+
+    {entries}
+
+    A hiba: {error}
+
+    Javítsd ki az adatszerkezeteket a cikk szövege alapján. Minden számot pontosan abból a bekezdésből vegyél, amelyre hivatkozol. Ha a cikk alapján valamelyik eszköz nem tölthető ki, hagyd üresen.
 
     A cikk:
 

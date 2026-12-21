@@ -1,6 +1,7 @@
 """Read the active serving config and the run it serves: its ingest config and its chunks."""
 
 import json
+import logging
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -9,6 +10,7 @@ import yaml
 
 EXPERIMENTS_DIR = Path("experiments")  # relative to the repository root, or /app in the container
 RUNS_DIR = Path("data/runs")
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -27,6 +29,7 @@ def load_config() -> ServingConfig:
 		raise FileNotFoundError(f"no serving config named {name}: {path}")
 	settings = yaml.safe_load(path.read_text(encoding="utf-8"))
 	run = settings["run"]
+	logger.debug("Active serving config: %s (run %s)", name, run)
 	ingest = yaml.safe_load((RUNS_DIR / run / "ingest.yaml").read_text(encoding="utf-8"))
 	return ServingConfig(name, settings, run, ingest)
 
@@ -39,4 +42,5 @@ def load_chunks(run: str) -> dict[str, dict]:
 		for line in file:
 			record = json.loads(line)
 			chunks[record["id"]] = record
+	logger.info("Loaded %d chunks of the run %s", len(chunks), run)
 	return chunks

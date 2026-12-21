@@ -1,7 +1,11 @@
+import logging
+
 from langgraph.runtime import Runtime
 
 from ingest.graph.state import IngestState, Resources, ordered_chunks, ordered_questions
 from ingest.store import embedded_text, write_collection
+
+logger = logging.getLogger(__name__)
 
 
 def embed(state: IngestState, runtime: Runtime[Resources]) -> dict:
@@ -14,6 +18,8 @@ def embed(state: IngestState, runtime: Runtime[Resources]) -> dict:
 		"celex": settings["chunking"]["celex"],
 	}
 	chunks = ordered_chunks(state)
+	questions = ordered_questions(state)
+	logger.info("Stage 4/5: embedding %d chunks and %d questions with %s", len(chunks), len(questions), settings["embedding"]["model"])
 	write_collection(client, f"chunks-{state['run']}", embeddings, {**metadata, "limit": settings["chunking"]["limit"]},
 		ids=[record["id"] for record in chunks],
 		texts=[embedded_text(record) for record in chunks],
@@ -24,7 +30,6 @@ def embed(state: IngestState, runtime: Runtime[Resources]) -> dict:
 			"refs": ", ".join(record["refs"]),
 		} for record in chunks],
 	)
-	questions = ordered_questions(state)
 	try:
 		write_collection(client, f"questions-{state['run']}", embeddings, metadata,
 			ids=[record["id"] for record in questions],

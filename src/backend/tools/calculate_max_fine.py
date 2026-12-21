@@ -1,12 +1,15 @@
 """The calculate_max_fine tool: the fine_calculator kind's max_fine over the served run's reviewed entries."""
 
 import json
+import logging
 from typing import Any, Literal
 
 from langchain_core.tools import BaseTool, StructuredTool
 
 from backend.tools.arguments import arguments
 from shared.toolbox_schema.kinds.fine_calculator import CompanySize, FineCalculator, max_fine
+
+logger = logging.getLogger(__name__)
 
 
 def fine_tool(entries: list[dict], settings: dict) -> BaseTool:
@@ -25,7 +28,9 @@ def fine_tool(entries: list[dict], settings: dict) -> BaseTool:
 	}, texts)
 
 	def calculate(tier_id: str, company_size: CompanySize | None = None, turnover_eur: float | None = None) -> tuple[str, dict]:
+		logger.info("calculate_max_fine: tier %s, company size %s, turnover %s EUR", tier_id, company_size, turnover_eur)
 		result = max_fine(entries, tier_id, company_size, turnover_eur, texts)
+		logger.info("calculate_max_fine: %s", result)
 		return json.dumps(result, ensure_ascii=False), result
 
 	return StructuredTool.from_function(

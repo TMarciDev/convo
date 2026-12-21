@@ -3,6 +3,7 @@
 After a failed validation it asks again, for the corrected tool entries only, with the error.
 """
 
+import logging
 import math
 
 import yaml
@@ -13,6 +14,8 @@ from pydantic import BaseModel, Field, create_model
 from ingest.graph.state import AnalysisState, Resources
 from shared.schema_texts import described
 from shared.toolbox_schema.kinds.base import ToolKind
+
+logger = logging.getLogger(__name__)
 
 
 def question_count(tokens: int, settings: dict) -> int:
@@ -60,7 +63,9 @@ def analyse(state: AnalysisState, runtime: Runtime[Resources]) -> dict:
 		return correct(state, runtime)
 	settings = state["analysis"]
 	article = state["article"]
-	half = question_count(runtime.context.count_tokens(article.text), settings["questions"]) // 2
+	tokens = runtime.context.count_tokens(article.text)
+	half = question_count(tokens, settings["questions"]) // 2
+	logger.info("Article %s (%d tokens): asking the LLM for %d questions and the tool entries", article.number, tokens, 2 * half)
 	result = ask(
 		settings["prompt"], analysis_schema(runtime.context.kinds, settings["schema"]),
 		{"act_title": state["act_title"], "article": article.text, "formal": half, "everyday": half}, settings, runtime,
@@ -69,19 +74,22 @@ def analyse(state: AnalysisState, runtime: Runtime[Resources]) -> dict:
 	for kind in ("formal", "everyday"):
 		written = [question.strip() for question in getattr(result, kind) if question.strip()]
 		if len(written) < half:
-			print(f"Article {article.number}: the LLM wrote {len(written)} {kind} questions instead of {half}")
+			logger.warning("Article %s: the LLM wrote %d %s questions instead of %d", article.number, len(written), kind, half)
 		questions += [{"kind": kind, "question": question} for question in written[:half]]
 	records = [
 		{"id": f"{state['celex']}:{article.number}:q{number}", "article": article.number, **question}
 		for number, question in enumerate(questions, start=1)
 	]
-	return {"questions": records, "tool_entries": entries_of(result, article.number, runtime), "corrections": 0}
+	entries = entries_of(result, article.number, runtime)
+	logger.info("Article %s: %d questions, %d tool entries", article.number, len(records), len(entries))
+	return {"questions": records, "tool_entries": entries, "corrections": 0}
 
 
 def correct(state: AnalysisState, runtime: Runtime[Resources]) -> dict:
 	"""Ask again for the tool entries, with the ones that failed and the error; the questions stay."""
 	settings = state["analysis"]
 	article = state["article"]
+	logger.info("Article %s: asking the LLM to correct the tool entries (correction %d)", article.number, state["corrections"] + 1)
 	previous: dict[str, list] = {}
 	for entry in state["tool_entries"]:
 		previous.setdefault(entry["kind"], []).append(entry["data"])
@@ -93,5 +101,5 @@ def correct(state: AnalysisState, runtime: Runtime[Resources]) -> dict:
 		},
 		settings, runtime,
 	)
-	print(f"Article {article.number}: tool entries corrected after: {state['error']}")
+	logger.info("Article %s: tool entries corrected after: %s", article.number, state['error'])
 	return {"tool_entries": entries_of(result, article.number, runtime), "corrections": state["corrections"] + 1}

@@ -74,7 +74,7 @@ class ApiTest(unittest.TestCase):
 		self.client = self.enterContext(TestClient(app))  # one event loop for all websockets, as in the server
 
 	def set_model(self, model: str) -> None:
-		self.serving.write_text(f"run: r\nllm: {{model: {model}}}\n", encoding="utf-8")
+		self.serving.write_text(f"run: r\nllm: {{model: {model}}}\nhistory: {{max_messages: 15, max_chars: 4000}}\n", encoding="utf-8")
 
 	def test_health(self):
 		response = self.client.get("/health")
@@ -101,11 +101,12 @@ class ApiTest(unittest.TestCase):
 		self.assertEqual(tokens, ["A 6. cikk szerint tilos.", "Az 5. cikk szerint tilos."])
 		self.assertEqual(messages[-1]["answer"], "Az 5. cikk szerint tilos.")
 
-	def test_a_refusal_has_no_sources_or_tokens(self):
-		self.llm = FakeLLM(analysis={"in_scope": False, "multi_part": False})
+	def test_a_refusal_streams_its_tokens_without_sources(self):
+		self.llm = FakeLLM(analysis={"in_scope": False, "multi_part": False}, answers=["Ebben nem tudok segíteni."])
 		with self.client.websocket_connect("/ws") as websocket:
 			messages = ask(websocket, "Mennyi a társasági adó?")
-		self.assertEqual(kinds(messages), ["analyse", "refuse", "answer"])
+		self.assertEqual(kinds(messages), ["analyse", "token", "refuse", "answer"])
+		self.assertEqual(messages[-1]["answer"], "Ebben nem tudok segíteni.")
 
 	def test_two_questions_run_at_the_same_time(self):
 		self.llm = WaitingLLM(barrier=threading.Barrier(2))
@@ -124,6 +125,26 @@ class ApiTest(unittest.TestCase):
 			self.set_model("model-b")
 			ask(websocket, "Mik a tiltott gyakorlatok?")
 		self.assertEqual(self.models, ["model-a", "model-b"])
+
+	def test_a_connection_is_one_conversation(self):
+		self.llm = FakeLLM(answers=["Az 5. cikk szerint tilos.", "Az 5. cikk szerint kkv-ra is."])
+		with self.client.websocket_connect("/ws") as websocket:
+			ask(websocket, "Mik a tiltott gyakorlatok?")
+			ask(websocket, "És kkv-ra is tiltott?")
+		with self.client.websocket_connect("/ws") as websocket:
+			ask(websocket, "Mik a tiltott gyakorlatok?")
+		first, second, other = (str(messages[0].content) for messages in self.llm.answer_prompts)
+		self.assertIn(SETTINGS["templates"]["no_history"], first)
+		self.assertIn("Kérdés: Mik a tiltott gyakorlatok?\n\nVálasz: Az 5. cikk szerint tilos.", second)
+		self.assertIn(SETTINGS["templates"]["no_history"], other)  # a new connection starts empty
+
+	def test_a_failed_question_is_not_in_the_history(self):
+		with self.client.websocket_connect("/ws") as websocket:
+			self.serving.write_text("llm: {}\n", encoding="utf-8")  # no run
+			ask(websocket, "Hibás kérdés?")
+			self.set_model("model-a")
+			ask(websocket, "Mik a tiltott gyakorlatok?")
+		self.assertIn(SETTINGS["templates"]["no_history"], str(self.llm.answer_prompts[0][0].content))
 
 	def test_an_error_is_sent_and_the_connection_stays_open(self):
 		with self.client.websocket_connect("/ws") as websocket:

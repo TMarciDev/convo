@@ -9,6 +9,7 @@ from chromadb.api import ClientAPI
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
 from ingest.chunking import ActTitle, Article
+from shared.log import Progress
 from shared.toolbox_schema.kinds.base import ToolKind
 
 
@@ -21,6 +22,9 @@ class Resources:
 	count_tokens: Callable[[str], int]  # with the embedding model's tokenizer
 	llm: BaseChatModel  # for the article analysis
 	kinds: dict[str, type[ToolKind]] = field(default_factory=dict)  # the tool kinds, by name, that analyse looks for
+	# the articles analysed and chunked so far, logged with the percentage done; parse starts them
+	analysed: Progress = field(default_factory=lambda: Progress("ingest.analysis", "Article analysis"))
+	chunked: Progress = field(default_factory=lambda: Progress("ingest.chunking", "Chunking"))
 
 
 class IngestInput(TypedDict):

@@ -10,6 +10,69 @@ Entry format:
 - Rejected: the alternatives and why they lost
 ```
 
+## 2026-12-21: The LLM writes the reply to a message not about the AI Act
+- Why: a fixed text answered "szia", "köszi" and "miben tudsz segíteni" with the same refusal, which read as rigid. The `refuse` node now calls the LLM with its own prompt and the history; the prompt forbids answering off-topic questions or stating anything about the regulation, and its reply streams like an answer.
+- Rejected: `analyse` also classifying the kind of message (greeting, thanks, help, off-topic) with a template per kind: no extra LLM call, but still canned.
+
+## 2026-12-21: The extra sources move to phase 4
+- Why:
+  - **The assignment comes first:** it is complete after the evaluation (now phase 2), and the sources are not part of it.
+  - **The sources come last, after smarter retrieval (phase 3).** Their design is taken out of `SPEC.md` and specified again when phase 4 starts; the entry below is a starting point.
+- Rejected: keeping the sources before the evaluation (the entry below).
+- Supersedes: "More sources before the evaluation, as extensions of the retrieved articles" (2026-12-21).
+
+## 2026-12-21: More sources before the evaluation, as extensions of the retrieved articles
+- Superseded by "The extra sources move to phase 4" (2026-12-21). Its phase numbers are those of the time: phase 2 was the sources and phase 3 the evaluation.
+- Why:
+  - **A complete answer needs them:** the consolidated text shows the rules, but not what 2026/1744 changed or why a rule exists (the recitals).
+  - **Extensions, not sources of their own:** only the consolidated AI Act is searched, and each retrieved article gets at most one change and one recital, looked up by its article number. The workflow stays as it is, and the context cannot be flooded.
+  - **Change instructions by lookup:** each change point in Article 1 of 2026/1744 names the article or annex it changes, so the link is exact and needs no search or LLM. Only Article 2 has two points, merged into one change.
+  - **Only the instructions, without the quoted new wording:** the consolidated text already contains that wording (it marks the changed blocks with ▼M1). The 43 points are about 26k tokens in full, one of them about 5.5k, more than the 3,000-token cap. Without the quoted text, they are about 5,500 characters in all.
+  - **The change carries its reason:** 24 of the 47 recitals of 2026/1744 name the article they explain ("az (EU) 2024/1689 rendelet 4. cikke"), so they belong to the change. Had a named recital taken the recital slot, every changed article would show why it changed and never why it exists.
+  - **The recital is the nearest one of 2024/1689, linked at ingest:** its recitals almost never name its own articles (they cite other acts), so they cannot be looked up by number. The nearest by embedding uses vectors ingest already computes, needs no LLM, and the links are in the archive where they can be checked. Long recitals are split at sentences and the link points to the nearest part.
+  - **One recital per article, not per chunk:** fewer extensions. A long article such as Article 5 gets only one reason.
+  - **Extensions outside the token cap:** at most one of each per article, so the extra text is bounded, and an extension never pushes out a rule.
+  - **Extensions never feed the calculator or the questions:** a change to the fines (2026/1744 point 38 changed Article 99) is already in the consolidated text the toolbox is extracted from.
+  - **Citations name the act** ("(EU) 2026/1744 rendelet 1. cikk 5. pont"), so the check does not take the amending act's "1. cikk" for Article 1 of the AI Act.
+  - **The corrected recital 115 is written in the ingest config,** because it is a single change, not worth a parser for corrigenda.
+  - **Before the evaluation,** so the benchmark measures the system as it will be shipped.
+- Rejected:
+  - A "what changed?" tool that the agent calls (`RESEARCH.md`), and a short note plus a tool, because the agent may not call it when the question does not mention a change.
+  - The full change points, because they repeat the consolidated text and can exceed the cap. The old wording from the original act's articles, and only the ▼M1 marks, were also considered.
+  - A recitals collection searched with the query, because it makes the recitals a second source that competes with the articles.
+  - Recital links written by the ingest LLM, because they cost LLM calls and need review.
+  - A separate run for the sources, because the serving config would then name two runs.
+  - A switch to compare answers with and without the sources.
+- Supersedes: the place of the sources in phase 3, after the benchmark, in "Build the whole project first, improve retrieval later by measurement" (2026-12-20) and the roadmap.
+
+## 2026-12-21: One Phoenix session per conversation, per ingest run, and for MCP
+- Why:
+  - **Phoenix groups traces by `session.id`,** which the LangChain instrumentor takes from `session_id` in the run's metadata, so each graph call only passes it in its config.
+  - **A websocket connection is one session,** with a new UUID per connection: a reconnect is a new conversation in the backend (no history), so it is a new session too.
+  - **The connection's `WS /ws` trace is kept,** with each question's run inside it, so a chat is one trace in one session. That trace is complete only when the chat's connection closes.
+  - **An ingest build's session is its run name,** so a rebuild of the same run joins it.
+  - **Every MCP `ask` call is in the session `mcp`:** `ask` has no history, and the phase 2 load test is then one session.
+- Rejected: the frontend's chat id as the session, which would need a protocol change and outlive a reconnect. One trace per question, without the connection's trace.
+
+## 2026-12-21: The frontend reads each chat's websocket in a thread of its own
+- Why:
+  - **A thread per chat reads the connection** into the chat's messages, and the open chat's pending answer is redrawn by an `st.fragment` every 0.3 s. Streamlit stops the script on every click, so a script that read the socket itself would lose the rest of an answer when the user switches chats, and the backend would still add it to the conversation.
+  - **One question at a time per chat:** the input is disabled until the answer or an error arrives, because the backend's messages carry no question id and two runs on one connection would mix.
+  - **A lost connection ends the pending answer with an error,** and the next question opens a new one, which the backend treats as a new conversation.
+  - **The disclaimer sits under the pinned input via `st.bottom`,** the pinned area at the bottom of the page, so it stays in view with the input.
+  - **No unit tests for the frontend:** it only displays what the backend sends; the check is the demo questions in the real UI.
+- Rejected: reading the socket in the script run and draining the leftovers before the next question, because the cut-off answer would be missing from the screen but present in the backend's history. An input that scrolls with the messages.
+- Known gap: the chats' connections and threads stay open until the frontend restarts, as Streamlit tells the script nothing when a browser session ends.
+
+## 2026-12-21: The conversation history is kept per websocket connection, and read by analyse and answer
+- Why:
+  - **Follow-up questions:** a user asks "és ha kkv?" after a fine question. Without the history, `analyse` refuses it and `answer` does not know what it refers to. Replaces "each question is answered on its own" in `SPEC.md`.
+  - **The server keeps it, per connection:** a chat already keeps one connection, so the client sends only the question. The history is what the user saw: the questions and the final answers (with the refusal or the citation warning), not the steps or the drafts. A failed run adds nothing.
+  - **Two limits, whichever comes first** (`history.max_messages`: 15, `history.max_chars`: 4,000 in the serving config): the count keeps many short turns from piling up, the characters keep long answers from filling the prompt. Whole messages, newest first; the message that crosses the character limit is cut to what is left, so a long last answer is not lost entirely.
+  - **Only `analyse` and `answer`:** routing needs it to see that a follow-up is in scope, and the answer to know what is asked. Research and citations still come from the new question alone, so the bot cites only text it retrieved for this question.
+  - **MCP `ask` has no history:** it is stateless, for testing and the load test.
+- Rejected: the client sending the history with every question, because the connection already is the chat. Rewriting the question into a standalone one in `analyse`, for now: it may be needed if follow-ups retrieve badly, which the 1.14 demo will show.
+
 ## 2026-12-21: Every text an LLM reads is in the experiment files
 - Why: prompts were already there, but tool descriptions, argument descriptions, structured-output field descriptions, result labels and the calculator's note were in the code. Now each is in the config of the service whose LLM reads it: the serving config (`schemas`, `tools`, `templates`) or the ingest config (`analysis.schema`). A wording change is an experiment, not a code change, and MCP shows the tools exactly as the graph has them.
 - How: the schema classes keep their types in the code, with no descriptions. `shared.schema_texts.described` returns a subclass whose `model_json_schema()` carries the config's descriptions by model and field name; LangChain and the OpenAI client both build the request from that method, and the result still validates as the class. A field the config names but the model lacks is an error.
@@ -50,7 +113,7 @@ Entry format:
   - **The company size is optional in `calculate_max_fine`,** like the turnover: without it the tool names the missing input, so the answer asks for it instead of the LLM guessing.
   - **Tools built in the backend,** one file per tool next to `search_ai_act.py` (`src/backend/tools/calculate_max_fine.py`): the shared package, also used by ingest, stays free of LangChain tools. The reviewed tier ids are the tool's only choices. The shared package is called `toolbox_schema/`, so that it is not confused with the tools or with a run's `toolbox.yaml`.
 - Rejected:
-  - A bounded tool loop in `research`, because it costs more LLM calls and is harder to test. It can come back in phase 4 if the benchmark shows that one round misses.
+  - A bounded tool loop in `research`, because it costs more LLM calls and is harder to test. It can come back in phase 3 if the benchmark shows that one round misses.
   - A structured answer with a list of citations, because the list can differ from what the text says.
   - Leaving a missing company size to the prompt alone, because it depends on the LLM following it.
   - A `tool()` method on each kind, because it ties the shared package to LangChain.

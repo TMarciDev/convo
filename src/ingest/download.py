@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import logging
 import re
 import sys
 from pathlib import Path
@@ -9,6 +10,9 @@ from urllib.error import URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from shared.log import Progress, setup_logging
+
+logger = logging.getLogger(__name__)
 
 DATA_DIR = Path("data/sources")  # relative to the repository root, or /app in the container
 SPARQL_URL = "https://publications.europa.eu/webapi/rdf/sparql?"
@@ -21,6 +25,7 @@ def resolve_celex(celex):
 		f'"celex:{celex}"^^<http://www.w3.org/2001/XMLSchema#string> '
 		"} LIMIT 2"
 	)
+	logger.info("Resolving %s in CELLAR", celex)
 	url = SPARQL_URL + urlencode({"query": query, "format": "application/sparql-results+json"})
 	with urlopen(url, timeout=30) as response:
 		results = json.load(response)["results"]["bindings"]
@@ -54,12 +59,16 @@ def fetch(celex, language):
 	Raises OSError or ValueError if it cannot be downloaded.
 	"""
 	destination = source_path(celex, language)
-	if not destination.exists():
+	if destination.exists():
+		logger.info("Using %s, already downloaded", destination)
+	else:
+		logger.info("%s is not there, downloading %s (%s)", destination, celex, language)
 		download(resolve_celex(celex), language, destination)
 	return destination
 
 
 def download(url, language, destination):
+	logger.info("Downloading %s (%s)", url, language)
 	request = Request(url, headers={
 		"User-Agent": "EUR-Lex downloader/1.0",
 		"Accept": "application/xhtml+xml",
@@ -75,7 +84,7 @@ def download(url, language, destination):
 		raise OSError("empty response")
 	destination.parent.mkdir(parents=True, exist_ok=True)
 	destination.write_bytes(content)
-	print(f"Downloaded {url} -> {destination}")
+	logger.info("Downloaded %s -> %s (%d bytes)", url, destination, len(content))
 
 
 def main(argv=None):
@@ -86,21 +95,27 @@ def main(argv=None):
 		help="one or more two-letter language codes, e.g. HU EN",
 	)
 	args = parser.parse_args(argv)
+	setup_logging()
 
+	progress = Progress(__name__, "Downloads")
+	progress.start(len(args.celex) * len(args.languages))
 	failed = False
 	for celex in args.celex:
 		try:
 			url = resolve_celex(celex)
 		except (OSError, URLError, ValueError, KeyError) as error:
-			print(f"Failed to resolve {celex}: {error}", file=sys.stderr)
+			logger.error("Failed to resolve %s: %s", celex, error)
 			failed = True
+			progress.advance(f"{celex} failed", count=len(args.languages))
 			continue
 		for language in args.languages:
 			try:
 				download(url, language, source_path(celex, language))
+				progress.advance(f"{celex} ({language})")
 			except (OSError, URLError) as error:
-				print(f"Failed {celex} ({language}): {error}", file=sys.stderr)
+				logger.error("Failed %s (%s): %s", celex, language, error)
 				failed = True
+				progress.advance(f"{celex} ({language}) failed")
 
 	return 1 if failed else 0
 

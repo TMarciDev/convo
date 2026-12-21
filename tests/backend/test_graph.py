@@ -14,8 +14,9 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import BaseModel, Field
 
 from backend.graph.nodes.check import cited_articles
-from backend.graph.state import Resources
+from backend.graph.state import GraphInput, Resources
 from backend.graph.workflow import build_graph
+from backend.history import Message, format_history, recent
 from backend.tools.calculate_max_fine import fine_tool
 
 BASELINE = yaml.safe_load(Path("experiments/serving/baseline.yaml").read_text(encoding="utf-8"))  # its texts, so they are tested too
@@ -24,14 +25,16 @@ SETTINGS = {
 	"tools": BASELINE["tools"],
 	"max_sub_questions": 2,
 	"citation_retries": 1,
+	"history": {"max_messages": 4, "max_chars": 100},
 	"prompts": {
-		"analyse": "{question}",
+		"analyse": "{history}\n{question}",
 		"decompose": "{question} ({max_sub_questions})",
 		"research": "{question}",
-		"answer": "{question}\n{results}",
+		"answer": "{history}\n{question}\n{results}",
 		"answer_retry": "Nincs a találatokban: {articles}",
+		"refuse": "Témán kívül: {history}\n{question}",
 	},
-	"templates": {**BASELINE["templates"], "refuse": "Csak az AI Act-ről.", "citation_warning": "Figyelem: {articles}"},
+	"templates": {**BASELINE["templates"], "citation_warning": "Figyelem: {articles}"},
 }
 
 FINE_ENTRIES = [{"kind": "fine_calculator", "article": "99", "reviewed": True, "data": {"tiers": [{
@@ -52,13 +55,14 @@ def search_ai_act(query: str) -> tuple[str, dict]:
 
 class FakeLLM(BaseChatModel):
 	"""Routes by `analysis`, splits into `sub_questions`, searches each question (or makes the calls in `calls`),
-	and writes the `answers` in turn. Records the messages of each answer call."""
+	and writes the `answers` in turn. Records the prompt of each analyse call and the messages of each answer call."""
 
 	analysis: dict = Field(default_factory=lambda: {"in_scope": True, "multi_part": False})
 	sub_questions: list[str] = Field(default_factory=list)
 	calls: dict[str, list[dict]] = Field(default_factory=dict)  # tool calls by question
 	answers: list[str] = Field(default_factory=lambda: ["Az 5. cikk (1) bekezdése szerint tilos."])
 	answer_prompts: list[list[BaseMessage]] = Field(default_factory=list)
+	analyse_prompts: list[str] = Field(default_factory=list)
 
 	@property
 	def _llm_type(self) -> str:
@@ -80,23 +84,28 @@ class FakeLLM(BaseChatModel):
 	def with_structured_output(self, schema: type[BaseModel], *, include_raw=False, **kwargs):  # type: ignore[override]
 		def answer(prompt) -> BaseModel:
 			if "in_scope" in schema.model_fields:
+				self.analyse_prompts.append(prompt.to_string())
 				return schema(**self.analysis)
 			return schema(sub_questions=self.sub_questions)
 		return RunnableLambda(answer)
 
 
-def run(question: str, llm: FakeLLM) -> dict:
+def run(question: str, llm: FakeLLM, history: list[Message] | None = None) -> dict:
 	context = Resources(llm=llm, tools=[search_ai_act, fine_tool(FINE_ENTRIES, SETTINGS)], settings=SETTINGS)
-	return build_graph().invoke({"question": question}, context=context)
+	graph_input = GraphInput(question=question) if history is None else GraphInput(question=question, history=history)
+	return build_graph().invoke(graph_input, context=context)
 
 
 class RouteTest(unittest.TestCase):
-	def test_out_of_scope_is_refused_without_research(self):
-		llm = FakeLLM(analysis={"in_scope": False, "multi_part": False})
-		result = run("Mennyi a társasági adó?", llm)
-		self.assertEqual((result["route"], result["answer"]), ("out_of_scope", "Csak az AI Act-ről."))
+	def test_out_of_scope_is_replied_to_without_research(self):
+		llm = FakeLLM(analysis={"in_scope": False, "multi_part": False}, answers=["Ebben nem tudok segíteni."])
+		result = run("Mennyi a társasági adó?", llm, HistoryTest.TURN)
+		self.assertEqual((result["route"], result["answer"]), ("out_of_scope", "Ebben nem tudok segíteni."))
 		self.assertEqual(result["research"], [])
-		self.assertEqual(llm.answer_prompts, [])
+		[[prompt]] = llm.answer_prompts  # one LLM call, with the refuse prompt and the history
+		self.assertIn("Témán kívül:", str(prompt.content))
+		self.assertIn(format_history(HistoryTest.TURN, SETTINGS["templates"]), str(prompt.content))
+		self.assertIn("Mennyi a társasági adó?", str(prompt.content))
 
 	def test_single_question_is_researched_once_and_checked(self):
 		result = run("Mik a tiltott gyakorlatok?", FakeLLM())
@@ -151,6 +160,40 @@ class RouteTest(unittest.TestCase):
 		[call] = result["research"][0]["calls"]
 		self.assertEqual(call["artifact"]["max_fine_eur"], 140_000_000)
 		self.assertEqual(result["check"]["unsupported"], [])
+
+
+class HistoryTest(unittest.TestCase):
+	TURN: list[Message] = [
+		{"role": "user", "text": "Mekkora a bírság tiltott gyakorlatért?"},
+		{"role": "assistant", "text": "A felső határ 35 000 000 euró (99. cikk)."},
+	]
+
+	def test_analyse_and_answer_see_the_history(self):
+		llm = FakeLLM()
+		run("És ha kkv?", llm, self.TURN)
+		history = format_history(self.TURN, SETTINGS["templates"])
+		self.assertIn("Kérdés: Mekkora a bírság tiltott gyakorlatért?\n\nVálasz: A felső határ", history)
+		self.assertIn(history, llm.analyse_prompts[0])
+		self.assertIn(history, str(llm.answer_prompts[0][0].content))
+
+	def test_without_history_the_prompts_say_so(self):
+		llm = FakeLLM()
+		run("Mik a tiltott gyakorlatok?", llm)
+		self.assertIn(SETTINGS["templates"]["no_history"], llm.analyse_prompts[0])
+		self.assertIn(SETTINGS["templates"]["no_history"], str(llm.answer_prompts[0][0].content))
+
+	def test_at_most_max_messages_are_kept_newest_last(self):
+		messages: list[Message] = [{"role": "user", "text": str(n)} for n in range(6)]
+		self.assertEqual([m["text"] for m in recent(messages, {"max_messages": 4, "max_chars": 100})], ["2", "3", "4", "5"])
+
+	def test_the_message_crossing_max_chars_is_cut_and_older_ones_dropped(self):
+		messages: list[Message] = [{"role": "user", "text": "a" * 5}, {"role": "assistant", "text": "b" * 8}, {"role": "user", "text": "c" * 4}]
+		self.assertEqual([m["text"] for m in recent(messages, {"max_messages": 15, "max_chars": 10})], ["bbbbbb…", "cccc"])
+		self.assertEqual([m["text"] for m in recent(messages, {"max_messages": 15, "max_chars": 12})], ["bbbbbbbb", "cccc"])
+
+	def test_zero_limits_keep_nothing(self):
+		self.assertEqual(recent(self.TURN, {"max_messages": 0, "max_chars": 100}), [])
+		self.assertEqual(recent(self.TURN, {"max_messages": 15, "max_chars": 0}), [])
 
 
 class ToolTest(unittest.TestCase):

@@ -1,8 +1,13 @@
+import logging
+
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.prompts import ChatPromptTemplate
 from langgraph.runtime import Runtime
 
 from backend.graph.state import GraphState, Resources
+from backend.history import format_history
+
+logger = logging.getLogger(__name__)
 
 
 def format_research(research: list[dict], templates: dict) -> str:
@@ -23,14 +28,23 @@ def answer(state: GraphState, runtime: Runtime[Resources]) -> dict:
 	context = runtime.context
 	prompts, templates = context.settings["prompts"], context.settings["templates"]
 	messages = ChatPromptTemplate.from_template(prompts["answer"]).invoke(
-		{"question": state["question"], "results": format_research(state.get("research", []), templates)}
+		{
+			"question": state["question"],
+			"history": format_history(state.get("history", []), templates),
+			"results": format_research(state.get("research", []), templates),
+		}
 	).to_messages()
 	check = state.get("check")
 	if check and check["retry"]:
+		logger.info("Rewriting the answer (retry %d), unsupported articles: %s", check["retries"] + 1, check["unsupported"])
 		messages += [
 			AIMessage(state["answer"]),
 			HumanMessage(prompts["answer_retry"].format(
 				articles=", ".join(templates["article"].format(article=a) for a in check["unsupported"])
 			)),
 		]
-	return {"answer": context.llm.invoke(messages).text}
+	else:
+		logger.info("Writing the answer from %d research records", len(state.get("research", [])))
+	text = context.llm.invoke(messages).text
+	logger.info("Answer written: %d characters", len(text))
+	return {"answer": text}

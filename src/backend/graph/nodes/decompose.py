@@ -1,9 +1,13 @@
+import logging
+
 from langchain_core.prompts import ChatPromptTemplate
 from langgraph.runtime import Runtime
 from pydantic import BaseModel
 
 from backend.graph.state import GraphState, Resources
 from shared.schema_texts import described
+
+logger = logging.getLogger(__name__)
 
 
 class SubQuestions(BaseModel):
@@ -21,4 +25,5 @@ def decompose(state: GraphState, runtime: Runtime[Resources]) -> dict:
 	result = chain.invoke({"question": state["question"], "max_sub_questions": limit})
 	assert isinstance(result, SubQuestions)
 	written = [question.strip() for question in result.sub_questions if question.strip()]
+	logger.info("Decomposed into %d sub-questions (keeping at most %d): %s", len(written), limit, written)
 	return {"sub_questions": written[:limit] or [state["question"]]}

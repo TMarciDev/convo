@@ -1,0 +1,58 @@
+# The tool entries the LLM extracted, checked by the validate node. The backend uses only the reviewed ones:
+# check each entry against the article, correct it if needed, then set reviewed: true.
+- kind: fine_calculator
+  article: '99'
+  reviewed: true
+  data:
+    tiers:
+    - id: prohibited_ai_practices
+      description: Az MI-gyakorlatok tilalmának be nem tartása.
+      source: (3)
+      cap_eur: 35000000
+      turnover_percent: 7.0
+      large: higher
+      sme: lower
+      small_mid_cap: higher
+      size_rule_sources:
+      - (6)
+      note: ''
+    - id: general_compliance_breaches
+      description: Szolgáltatók, importőrök, forgalmazók, alkalmazók és bejelentett szervezetek egyéb kötelezettségeinek megsértése.
+      source: (4)
+      cap_eur: 15000000
+      turnover_percent: 3.0
+      large: higher
+      sme: lower
+      small_mid_cap: lower
+      size_rule_sources:
+      - (6)
+      - (6a)
+      note: ''
+    - id: misleading_information
+      description: Helytelen, hiányos vagy félrevezető információ szolgáltatása hatóságok kérésére.
+      source: (5)
+      cap_eur: 7500000
+      turnover_percent: 1.0
+      large: higher
+      sme: lower
+      small_mid_cap: lower
+      size_rule_sources:
+      - (6)
+      - (6a)
+      note: ''
+- kind: fine_calculator
+  article: '101'
+  reviewed: true
+  data:
+    tiers:
+    - id: general_purpose_ai_breaches
+      description: Általános célú MI-modell szolgáltatók szándékos vagy gondatlan jogsértései, információkérésre való nem
+        reagálása vagy hozzáférés megtagadása.
+      source: (1)
+      cap_eur: 15000000
+      turnover_percent: 3.0
+      large: higher
+      sme: higher
+      small_mid_cap: higher
+      size_rule_sources: []
+      note: ''

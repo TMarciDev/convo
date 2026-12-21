@@ -1,5 +1,6 @@
 """The models a serving config and its run call for."""
 
+import logging
 import os
 from collections.abc import Callable
 from functools import cache
@@ -7,6 +8,8 @@ from functools import cache
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 from pydantic import SecretStr
 from tokenizers import Tokenizer
+
+logger = logging.getLogger(__name__)
 
 
 def embeddings(embedding: dict) -> OpenAIEmbeddings:
@@ -21,6 +24,7 @@ def embeddings(embedding: dict) -> OpenAIEmbeddings:
 
 @cache
 def _tokenizer(name: str) -> Tokenizer:
+	logger.info("Loading the tokenizer %s", name)
 	return Tokenizer.from_pretrained(name)  # downloaded once into HF_HOME
 
 

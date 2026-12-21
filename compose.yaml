@@ -55,3 +55,12 @@ services:
       - ./experiments:/app/experiments
       - ./src/shared:/app/shared  # the tool kinds, shared with ingest: a change needs no rebuild
       - ./tests:/app/tests
+
+  # The chat UI on http://localhost:8501, talking to the backend's /ws
+  frontend:
+    build: ./src/frontend
+    ports:
+      - "8501:8501"
+    depends_on: [backend]
+    environment:
+      BACKEND_WS: ws://backend:8000/ws

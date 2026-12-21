@@ -16,7 +16,7 @@ Task format:
 
 ## The big picture
 
-Four phases. The assignment in `task_overview.md` is complete at the end of phase 2. Phases 3 and 4 improve it, and only by measurement (see `DECISIONS.md`, 2026-12-20).
+Four phases. The assignment in `task_overview.md` is complete at the end of phase 2. Phase 3 improves it, and only by measurement (see `DECISIONS.md`, 2026-12-20). Phase 4 adds sources (see `DECISIONS.md`, "The extra sources move to phase 4").
 
 1. **Minimal agentic RAG chatbot.** Services run by Docker Compose (see `SPEC.md`).
    - One source: the consolidated AI Act, which already has the 2026 amendments merged in.
@@ -28,8 +28,8 @@ Four phases. The assignment in `task_overview.md` is complete at the end of phas
    - Answers: 10–20 harder questions (several articles, everyday wording, upper limits, out of scope), scored by an LLM judge.
    - Load: 50–200 queries, latency per node, the main bottleneck and 1–2 optimizations.
    - The README sections the assignment asks for.
-3. **More sources.** The recitals of the original act and the amending act 2026/1744, each in its own index or tool, so the bot can explain why a rule exists and what changed. Possibly as subagents that the main workflow calls. See `RESEARCH.md`, "Each source has one role".
-4. **Smarter retrieval.** The retrieval tests A–F and the optional components from `RESEARCH.md` (query rewriting, exact-reference lookup, point-level index, BM25, reranking), each kept only if the phase 2 benchmark shows it helps.
+3. **Smarter retrieval.** The retrieval tests A–F and the optional components from `RESEARCH.md` (query rewriting, exact-reference lookup, point-level index, BM25, reranking), each kept only if the phase 2 benchmark shows it helps. Also suggested questions from a questions collection.
+4. **More sources**, so the bot can explain what changed and why a rule exists: the amending act (EU) 2026/1744 (its change points and recitals) and the recitals of the original act (EU) 2024/1689. A first design is in `DECISIONS.md` (2026-12-21).
 
 ## Phase 1: minimal chatbot
 
@@ -69,8 +69,11 @@ Four phases. The assignment in `task_overview.md` is complete at the end of phas
 - [x] **1.12 MCP server**
   - Goal: `search_ai_act`, `calculate_max_fine` and `ask` on their own port, served by the backend process
   - Check: an MCP client lists the three tools and calls each one
-- [ ] **1.13 Streamlit frontend**
-  - Goal: dark theme, new chat, chat list, markdown answers, the disclaimer and the step expander
+- [x] **1.13 Conversation history**
+  - Goal: each `/ws` connection keeps its visible messages, and each question gets the newest of them, at most `history.max_messages` (15) and `history.max_chars` (4,000), in the `analyse` and `answer` prompts
+  - Check: unit tests pass for the trimming, for both prompts getting the history, for a second question on one connection getting the first turn, and for a new connection starting empty
+- [x] **1.14 Streamlit frontend**
+  - Goal: dark theme, new chat, chat list (one websocket connection per chat, kept in the session), markdown answers, the disclaimer and the step expander
   - Check: with the real models, the five demo questions in `SPEC.md` get correct, cited answers
 
 ## Phase 2: evaluation and stress testing
@@ -79,10 +82,11 @@ Rough until phase 1 is done. These requirements are fixed already:
 - **Load test:** run all 50–200 queries on the cloud model, and a smaller sample on local `gemma4:e4b`, because a full local run on the laptop CPU could take hours. Report both, with latency per node.
 - **Bottleneck:** name the main bottleneck from the per-node latencies, and propose 1–2 concrete optimizations, ideally with one of them measured.
 
-## Phase 3: more sources
+## Phase 3: smarter retrieval
 
-Rough until phase 2 is done.
+Rough until phase 2 is done. This requirement is fixed already:
+- **Exact-reference lookup:** a question that names an article, paragraph or point ("5. cikk (1) bekezdés a) pont") gets that text, because the search does not find it by its number. Then the exact-reference demo question of phase 1 passes (see `EXPERIMENTS.md`, 2026-12-21).
 
-## Phase 4: smarter retrieval
+## Phase 4: more sources
 
-Rough until phase 2 is done.
+Rough until phase 3 is done.

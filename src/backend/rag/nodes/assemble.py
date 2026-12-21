@@ -1,6 +1,10 @@
+import logging
+
 from langgraph.runtime import Runtime
 
 from backend.rag.state import RagState, Resources
+
+logger = logging.getLogger(__name__)
 
 
 def without_contained(hits: list[dict]) -> list[dict]:
@@ -38,5 +42,10 @@ def by_article(hits: list[dict]) -> list[dict]:
 
 def assemble(state: RagState, runtime: Runtime[Resources]) -> dict:
 	"""Drop contained hits, cap the tokens, then group by article."""
-	hits, tokens = within_cap(without_contained(state["hits"]), runtime.context.count_tokens, runtime.context.token_cap)
-	return {"articles": by_article(hits), "tokens": tokens}
+	distinct = without_contained(state["hits"])
+	hits, tokens = within_cap(distinct, runtime.context.count_tokens, runtime.context.token_cap)
+	articles = by_article(hits)
+	logger.info("RAG 3/3: kept %d of %d hits (%d contained in others, %d over the cap), %d tokens, articles %s",
+		len(hits), len(state["hits"]), len(state["hits"]) - len(distinct), len(distinct) - len(hits), tokens,
+		", ".join(article["article"] for article in articles))
+	return {"articles": articles, "tokens": tokens}

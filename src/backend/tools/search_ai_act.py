@@ -1,5 +1,7 @@
 """The search_ai_act tool: runs the RAG subgraph over the served run's chunks-<run>."""
 
+import logging
+
 from chromadb.api import ClientAPI
 from langchain_core.tools import BaseTool, StructuredTool
 
@@ -10,6 +12,7 @@ from backend.rag.workflow import build_graph
 from backend.tools.arguments import arguments
 
 GRAPH = build_graph()
+logger = logging.getLogger(__name__)
 
 
 def resources(config: ServingConfig, client: ClientAPI) -> Resources:
@@ -46,6 +49,7 @@ def search_tool(context: Resources, settings: dict) -> BaseTool:
 	"""The tool over one run, with the serving config's texts. The LLM gets the text; the articles and chunks travel as the artifact."""
 
 	def search_ai_act(query: str) -> tuple[str, dict]:
+		logger.info("search_ai_act: %r", query)
 		result = GRAPH.invoke({"query": query}, context=context)
 		return format_articles(result["articles"], settings["templates"]), result
 

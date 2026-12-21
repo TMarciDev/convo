@@ -1,3 +1,4 @@
+import logging
 import re
 
 from langgraph.runtime import Runtime
@@ -5,6 +6,7 @@ from langgraph.runtime import Runtime
 from backend.graph.state import GraphState, Resources
 
 # An article number before "cikk", also in a list: "5. cikk", "99. és a 101. cikk", "5., 6. vagy 7. cikkében".
+logger = logging.getLogger(__name__)
 CITATION = re.compile(r"\b(\d+[a-z]?)\.(?=(?:\s*(?:,|és|vagy|–|-)\s*(?:az?\s+)?\d+[a-z]?\.)*\s*cikk)")
 
 
@@ -34,6 +36,8 @@ def check(state: GraphState, runtime: Runtime[Resources]) -> dict:
 	retrieved = retrieved_articles(state.get("research", []))
 	unsupported = [article for article in cited if article not in retrieved]
 	retry = bool(unsupported) and retries < settings["citation_retries"]
+	logger.info("Check %d: cited %s, unsupported %s -> %s", retries, cited or "none", unsupported or "none",
+		"retry" if retry else ("warning added" if unsupported else "ok"))
 	update: dict = {"check": {"cited": cited, "unsupported": unsupported, "retries": retries, "retry": retry}}
 	if unsupported and not retry:
 		warning = settings["templates"]["citation_warning"].format(
