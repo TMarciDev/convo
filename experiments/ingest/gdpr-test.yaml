@@ -9,6 +9,6 @@ embedding:
   tokenizer: Qwen/Qwen3-Embedding-0.6B
 
 chunking:
-  celex: 02016R0679-20160504  # the consolidated GDPR: points set as tables (task 1.4b)
+  celex: 02016R0679-20160504  # the consolidated GDPR: points set as tables (task 1.6)
   language: HU
   limit: 512  # tokens per chunk, without the path

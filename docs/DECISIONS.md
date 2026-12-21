@@ -10,11 +10,90 @@ Entry format:
 - Rejected: the alternatives and why they lost
 ```
 
+## 2026-12-21: Every text an LLM reads is in the experiment files
+- Why: prompts were already there, but tool descriptions, argument descriptions, structured-output field descriptions, result labels and the calculator's note were in the code. Now each is in the config of the service whose LLM reads it: the serving config (`schemas`, `tools`, `templates`) or the ingest config (`analysis.schema`). A wording change is an experiment, not a code change, and MCP shows the tools exactly as the graph has them.
+- How: the schema classes keep their types in the code, with no descriptions. `shared.schema_texts.described` returns a subclass whose `model_json_schema()` carries the config's descriptions by model and field name; LangChain and the OpenAI client both build the request from that method, and the result still validates as the class. A field the config names but the model lacks is an error.
+- Not moved: the citation regex in `check.py`, which parses Hungarian text rather than prompting, and the article heading in the chunk text, which is data.
+- Rejected: a second set of texts for MCP, because it would drift from what the graph uses. Passing JSON-schema dicts to `with_structured_output`, because the results would be dicts and the test fakes would change.
+
+## 2026-12-21: The MCP server runs in the backend process, over stateless HTTP
+- Why:
+  - **No separate `mcp` service:** the MCP server serves the same graph and tools as the backend, so the backend's lifespan starts it as a second uvicorn server on port 8001. One container, one Phoenix project (`backend`), one config read per request.
+  - **Streamable HTTP with JSON responses and no sessions** (`json_response=True`, `stateless_http=True`): the MCP SDK's standard HTTP transport. Each tool call is one request and one JSON reply, which is enough for testing and the phase 2 load test. Tokens are not streamed.
+  - **It serves the research node's own tools,** built from the current serving config on every request, with their descriptions and input schemas as the LLM sees them, so MCP behaves as the system does and has no texts of its own. A call returns the text the LLM gets, and the artifact (articles and chunks, or the calculation) as structured content. It uses the SDK's low-level `Server`, whose tool list can change with the config.
+  - **`ask` returns the steps with their time since the start,** so the phase 2 load test through MCP gets the latency per node without reading Phoenix.
+  - **`mcp` 2.x,** with the low-level `Server` (not `MCPServer`, the former `FastMCP`, whose tools are fixed Python functions).
+- Rejected: a separate `mcp` service from the same image, because it adds a container for no gain. The MCP app mounted under `/mcp` on port 8000, because the spec gives it its own port. The SSE transport, which is deprecated.
+
+## 2026-12-21: A plain /health, and a JSON websocket protocol
+- Why:
+  - **`/health` returns only 200 OK:** it answers whether the backend can be reached at all. A check of Chroma and the models would need calls to them on every probe, and a failing model shows up as an error message on the next question anyway.
+  - **Typed JSON messages over one connection** (`node`, `sources`, `token`, `retry`, then `answer` or `error`): the frontend tells the steps from the answer by `type`, the answer carries the whole graph output for the step expander, and a chat keeps one connection for all its questions.
+  - **The answer streams token by token** (LangGraph's `messages` stream, only from the `answer` node), so the user reads it while it is written. A draft the citation check rejects is cleared with `retry` and the rewrite streams in, rather than waiting for the check or leaving a rejected draft on screen.
+  - **The sources come in their own message** before the answer, merged per article across sub-questions, so the user sees what the answer is based on as it streams.
+  - **The tests patch `backend.stream.resources`** (fake LLM and search) and point the config paths at a temporary folder, so they also show that the serving config is read again per question. The concurrency test waits on a barrier in the fake LLM, so it fails if a run blocks the event loop.
+- Rejected: a `/health` that calls Chroma and the models; one question per connection; holding the answer back until the check passes, because then nothing streams.
+
+## 2026-12-21: Code under src/, tests under tests/, flat packages
+- Why:
+  - **One place for running code:** each service is one folder under `src/` and is itself the package (`backend`, `ingest`), with its Dockerfile beside the code, so there is no `ingest/ingest/` or `backend/app/`. Imports are rooted at `src/`. Code shared by the services is in `src/shared/`.
+  - **One place for tests:** `tests/` mirrors `src/` (`tests/backend/`, `tests/ingest/`, `tests/shared/`) instead of a test folder in every service.
+  - **Tests and `src/shared/` are mounted,** as `data/` and `experiments/` already are, so each image's build context stays its own folder.
+- Rejected:
+  - Copying the tests into the images, because the build context would have to be the repository root, with a `.dockerignore` to keep `data/` out.
+  - Keeping the nested `app/` and `ingest/` packages, because the doubled names make the tree hard to read.
+
+## 2026-12-21: Main workflow: one tool round, citations found by regex, tools built in the backend
+- Why:
+  - **One tool round per sub-question:** one LLM call, predictable and easy to test. Several searches still fit in one round.
+  - **Citations by regex on the answer text:** deterministic, and the answer stays plain markdown. The pattern also reads lists ("99. és a 101. cikk"). Calculator sources count as retrieved.
+  - **The company size is optional in `calculate_max_fine`,** like the turnover: without it the tool names the missing input, so the answer asks for it instead of the LLM guessing.
+  - **Tools built in the backend,** one file per tool next to `search_ai_act.py` (`src/backend/tools/calculate_max_fine.py`): the shared package, also used by ingest, stays free of LangChain tools. The reviewed tier ids are the tool's only choices. The shared package is called `toolbox_schema/`, so that it is not confused with the tools or with a run's `toolbox.yaml`.
+- Rejected:
+  - A bounded tool loop in `research`, because it costs more LLM calls and is harder to test. It can come back in phase 4 if the benchmark shows that one round misses.
+  - A structured answer with a list of citations, because the list can differ from what the text says.
+  - Leaving a missing company size to the prompt alone, because it depends on the LLM following it.
+  - A `tool()` method on each kind, because it ties the shared package to LangChain.
+  - A registry from kind to tool builder, because there is only one kind.
+
+## 2026-12-21: The RAG subgraph: capped in rank order, its text from the archive, and the tool returns text and an artifact
+- Why:
+  - **The token cap counts with the run's tokenizer,** the one that measured the chunk limit, so the cap and the chunks use the same unit.
+  - **The cap skips a hit that does not fit and tries the next,** in rank order, so a short lower-ranked chunk can still get in.
+  - **Hits are grouped by article,** best article first. Within an article the chunks keep the act's order, so the text reads as in the act.
+  - **The chunk text comes from the run's `chunks.jsonl`,** looked up by id: Chroma holds the embedded text (title and divisions in front), and the archive is the source of truth.
+  - **`search_ai_act` returns content and an artifact:** the LLM gets formatted text with the article, the place in the act, the score and each chunk's refs; the structured articles travel alongside for the UI's step expander and the citation check.
+  - **The nodes get their resources from the runtime context,** as in ingest, so the tests pass an in-memory Chroma and a keyword-counting fake embedder.
+  - **The `backend` service is on demand until 1.11,** because it has only its tests so far.
+- Rejected:
+  - A character-based token estimate, because it is only approximate for Hungarian.
+  - Stopping at the first hit that does not fit, because it would leave room unused.
+  - Returning only structured data, because the LLM reads formatted text more reliably than serialised JSON.
+
+## 2026-12-21: Fine tiers with size rules, corrections ask only for the entries, and the toolbox is mounted
+- Why:
+  - **One `fine_calculator` entry per article, a list of tiers,** each with its own rule per company size and the paragraphs that set that rule (99(6), 99(6a)). The SME rules are not in each tier's paragraph, so the tier records where they come from, and the reviewer can check them.
+  - **A correction asks only for the entries:** the questions are already good, and asking again for everything would change them on every retry. The correction has its own prompt in the ingest config, with the entries that failed and the error.
+  - **`toolbox/` is bind-mounted, not built into the images:** a tool kind is part of the knowledge flow, like the runs, so a changed kind takes effect without a rebuild, and the backend uses the code that is there now.
+  - **The AI Act check runs on a minimal dataset** (`structural-512-mini-t`, Articles 1–5, 99 and 101): enough to show that the fine articles give entries and the others do not, at 7 LLM calls.
+- Rejected:
+  - One entry per tier, because the reviewer would check the size rules of one article in several places.
+  - A root build context that copies `toolbox/` into the image, because every change to a kind would need a rebuild.
+
+## 2026-12-21: Toolbox entries stay structured output, and a failed validation is retried with the error
+- Why:
+  - **Kinds stay code:** an LLM that creates tool kinds would write untested arithmetic that the backend runs (see "Tool kinds are code, entries are data" above).
+  - **No agent in `analyse`:** structured output already gives the schema to the model as a tool. An agent loop would add LLM calls per article, make runs less predictable and fake-LLM tests harder, and ask more of the local `gemma4:e4b`. Most articles have no entries.
+  - **Self-correction without an agent:** a mismatch found by `validate` goes back to `analyse` with the error, so the LLM corrects its own entries, as it would after a failed tool call, while the graph stays fixed and testable. Only a mismatch that survives the retries stops the run.
+- Rejected:
+  - "Tools that make tools": the LLM creating kinds, or extracting entries by calling tools in an agent loop.
+  - Stopping the run at the first mismatch, because one bad extraction would throw away a whole run.
+
 ## 2026-12-21: Questions per article by size, the prompt in the ingest config, and the tool kinds as a hook
 - Why:
   - **2 questions per started 500 tokens, between 2 and 10,** half formal and half everyday, measured with the embedding tokenizer. A long article covers more topics, so it gets more questions, but the cap keeps Articles 3 and 5 from dominating the retrieval test. All four numbers are in the ingest config.
   - **The prompt lives in the ingest config,** so `ingest.yaml` in the archive records exactly what produced the questions.
-  - **`analyse` already takes the tool kinds:** `Resources.kinds` maps a kind's name to its Pydantic schema, and the structured output gets one list of entries per kind. 1.13 passes none, so 1.14 only adds the `fine_calculator` kind and `validate`.
+  - **`analyse` already takes the tool kinds:** `Resources.kinds` maps a kind's name to its Pydantic schema, and the structured output gets one list of entries per kind. 1.7 passes none, so 1.8 only adds the `fine_calculator` kind and `validate`.
   - **Capped and retried:** `gemma4:31b` once looped on Article 99 until it reached 16,384 tokens. Each answer is now capped (`max_tokens`), and the article's chain is retried (`attempts`).
 - Rejected:
   - A fixed number of questions per article, because short and long articles would get the same coverage.

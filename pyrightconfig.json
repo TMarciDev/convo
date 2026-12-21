@@ -1,7 +1,4 @@
 {
   "pythonVersion": "3.11",
-  "executionEnvironments": [
-    { "root": "ingest" },
-    { "root": "research", "extraPaths": ["ingest"] }
-  ]
+  "extraPaths": ["src"]
 }

@@ -47,8 +47,7 @@ It describes the target, not the progress. It changes only when we agree to chan
 |---|---|---|---|
 | `chroma` | 8010 | always | no (official image) |
 | `phoenix` | 6006 | always | no (official image) |
-| `backend` | 8000 | always | yes |
-| `mcp` | 8001 | always | yes (same image as `backend`, different command) |
+| `backend` | 8000, and 8001 for MCP | always | yes |
 | `frontend` | 8501 | always | yes |
 | `ingest` | none | on demand: `docker compose run --rm ingest <run>`, after `chroma` and `phoenix` are up (it stops with an error if Phoenix is down) | yes |
 | `eval` | none | on demand (phase 2) | yes |
@@ -61,13 +60,14 @@ It describes the target, not the progress. It changes only when we agree to chan
 | | Ingest config | Serving config |
 |---|---|---|
 | File | `experiments/ingest/<run>.yaml`; its name is the run's name | `experiments/serving/<name>.yaml`; the active one is named in `experiments/active.txt` |
-| Holds | the act (CELEX number and language); optionally, the articles to keep (a minimal dataset for fast development; all articles if left out); the chunk token limit (512); the embedding model (base URL, model, tokenizer); the LLM for the article analysis (base URL, model, temperature) and its prompt; how many questions per article | the run to serve; the LLM (base URL, model, temperature); the retrieval settings: top-k (8) and the token cap (3,000); the citation retries (1) and the most sub-questions (4); one prompt per LLM node |
+| Holds | the act (CELEX number and language); optionally, the articles to keep (a minimal dataset for fast development; all articles if left out); the chunk token limit (512); the embedding model (base URL, model, tokenizer); the LLM for the article analysis (base URL, model, temperature), its prompt and the descriptions of its structured output, the tool kinds included; how many questions per article; the corrections per article after a failed validation (2) and their prompt | the run to serve; the LLM (base URL, model, temperature); the retrieval settings: top-k (8) and the token cap (3,000); the citation retries (1) and the most sub-questions (4); one prompt per LLM node; the descriptions of the structured output; per tool, its description and the descriptions of its arguments; and the fixed texts (the refusal, the citation warning, and the labels of the tool results the LLMs read) |
 | Changing it means | a new run: chunking, embedding, questions and toolbox are built again | nothing: the backend re-reads it on every request, so it takes effect on the next question, without a restart |
-| Read by | `ingest` | `backend` and `mcp` |
+| Read by | `ingest` | `backend` (also for MCP) |
 
 - **The serving config names only the run.** The backend takes the collections (`chunks-<run>`, `questions-<run>`), the toolbox and the embedding model from that run, so the query is always embedded with the collection's model.
 - **Usually there is one file of each kind**, changed as the project evolves, and git history keeps its versions. When two ideas compete, both files sit side by side, so they can be compared and mixed.
-- **Mounted, not built in:** `experiments/` is mounted into the containers, so editing a file needs no rebuild.
+- **No text an LLM reads is in the code:** prompts, the descriptions of structured outputs and tools, and the labels of the tool results are all in the experiment files. The schema classes stay in the code without descriptions; the config adds them by model and field name (`src/shared/schema_texts.py`).
+- **Mounted, not built in:** `experiments/`, `src/shared/` and `tests/` are mounted into the containers, so editing them needs no rebuild.
 
 Every change to an experiment, and its numbers before and after, is recorded in `docs/EXPERIMENTS.md`.
 
@@ -86,6 +86,8 @@ The tokenizer is downloaded once into `data/cache/`. Its speed does not depend o
 A command-line service, `docker compose run --rm ingest <run>`, that reads `experiments/ingest/<run>.yaml`. A run is one LangGraph graph. Its LLM calls are LangChain chains (prompt, model, structured output).
 
 ```
+                                              ┌─ mismatch ─┐
+                                              ▼            │
 fetch ──▶ parse ──Send, one per article──▶ analyse ──▶ validate ──┐
                          └───────────────▶ chunk ─────────────────┤
                                                                   ▼
@@ -97,7 +99,7 @@ fetch ──▶ parse ──Send, one per article──▶ analyse ──▶ val
 | `fetch` | Finds the act in `data/sources/`, or downloads it by its CELEX number. If the download fails, the run stops with an error. | Deterministic |
 | `parse` | Splits the act into articles, with their titles and divisions. | Deterministic |
 | `analyse` | Runs once per article, in parallel. The LLM returns, as structured output: questions about the article, half in the regulation's wording and half in everyday wording, 2 per started 500 tokens of the article (measured with the embedding tokenizer), at least 2 and at most 10; and the tool entries the article supports, if any (see "Toolbox"). Its output is capped, and an article is retried up to 3 times, because the model sometimes loops. | LLM, structured output |
-| `validate` | Checks every tool entry against the article text: each number it extracted must appear in the paragraph it cites. A mismatch stops the run. | Deterministic |
+| `validate` | Checks every tool entry against the article text: each number it extracted must appear in the paragraph it cites. On a mismatch it sends the article back to `analyse` with the error, so the LLM can correct its entries, up to the number of retries in the ingest config. If the last retry still fails, the run stops. `analyse` and `validate` form a small subgraph per article, so each article retries on its own. | Deterministic |
 | `chunk` | Runs once per article. Chunks it with the structural splitter, which decides whether it needs splitting. A chunk is never cut inside a legal unit, so never mid-word. | Deterministic |
 | `embed` | Embeds the chunks into `chunks-<run>` and the questions into `questions-<run>`. | Embedding model |
 | `archive` | Writes the run archive. | Deterministic |
@@ -131,7 +133,9 @@ The architecture has room for tools on several topics. A **tool kind** is code: 
 - The `analyse` node shows the LLM the kinds and their schemas, and the LLM decides which, if any, an article supports.
 - The entries go into the run's `toolbox.yaml`. Each entry has `reviewed: false` until a person checks it against the text and sets it to `true`.
 - **The backend loads only reviewed entries.** It builds one LangChain tool per kind, from all the reviewed entries of that kind.
-- The kinds live in a shared `toolbox/` package, used by both `ingest` and `backend`.
+- The kinds live in the shared `src/shared/toolbox_schema/` package, used by both `ingest` and `backend`. The backend wraps each kind in its own LangChain tool file in `src/backend/tools/`. It is mounted, not built into the images, so a changed kind needs no rebuild.
+- **A `fine_calculator` entry** is one per article: a list of tiers, each with an id, a description, its source paragraph, the fixed cap in EUR, the percentage of turnover, the rule (higher or lower) for large companies, SMEs and small mid-caps, the paragraphs that set the SME and small mid-cap rules, and a note. `validate` checks that every cited paragraph exists and that the cap and the percentage are in the source paragraph.
+- **A correction asks only for the entries:** the questions from the first answer stay, and the correction prompt gets the article, the entries that failed and the error.
 - **Phase 1 has one kind,** `fine_calculator`. Later kinds could be, for example, an applicability-date lookup (Article 113) or a definition lookup (Article 3).
 
 ### Storage
@@ -147,19 +151,25 @@ All state is in bind mounts under `data/`, so it can be inspected and survives `
 
 ### Backend (FastAPI)
 
-- `GET /health`: shows in a browser that the service, Chroma and the models are reachable.
+- `GET /health`: returns 200 OK, to show that the backend is reachable. It does not check Chroma or the models.
 - `WS /ws`:
-  - The client sends a question.
-  - The server streams one message per finished graph node (the node name and its output), then the final answer as markdown.
+  - The client sends `{"question": ...}`, and may send more questions on the same connection.
+  - The server streams JSON messages, each with a `type`:
+    - `node`: a finished graph node with its output (research once per sub-question), for the steps.
+    - `sources`: once research is done, the retrieved articles, merged across all searches: each with its best score and its chunks (id, refs, text).
+    - `token`: the next piece of the answer's markdown, as the LLM writes it.
+    - `retry`: the citation check rejected the draft; the client clears it, and the rewritten answer streams in.
+    - `answer`: the graph's whole output, with the final markdown (including the citation warning, if any), the route, the sub-questions, the research and the check.
+    - `error`: the run failed. It replaces `answer`, and the connection stays open.
 - **Concurrency:** the LangGraph run is synchronous and is moved off the event loop with Starlette's `run_in_threadpool` (and `iterate_in_threadpool` for the stream), so several runs can go at once.
 - **Tracing:** Phoenix collects traces through OpenInference's LangChain instrumentation (`phoenix.otel.register(auto_instrument=True)`). This takes a few lines at startup, in both the backend and the ingest pipeline.
 
 ### MCP server
 
-A separate file in the backend code, served on its own port with the official MCP Python SDK. It is used for testing, and it exposes:
-- `search_ai_act`
-- `calculate_max_fine`
-- `ask`: runs the whole graph and returns the answer with its steps.
+A separate file in the backend code, built with the official MCP Python SDK. The backend process serves it on its own port, 8001, at `/mcp`, over streamable HTTP with one JSON response per request and no sessions. It is used for testing and the load test. It has no texts or tool definitions of its own: each request reads the serving config and exposes the research node's tools as the LLM sees them, and `ask`:
+- `search_ai_act`: the text the LLM gets, and the articles and chunks as structured content.
+- `calculate_max_fine`: the calculation as structured content. An unknown tier is an error that lists the tiers.
+- `ask` (its description in the serving config's `tools.ask`): runs the whole graph and returns the answer with its route, sub-questions, research, check and sources, and its steps, each with the node's output and the seconds since the start.
 
 ### Main workflow (LangGraph)
 
@@ -184,9 +194,9 @@ analyse ──out of scope──▶ refuse ──▶ END
 | `analyse` | Decides whether the question is about the AI Act and whether it has several parts. | LLM, structured output |
 | `refuse` | Writes the out-of-scope reply. | Template |
 | `decompose` | Splits the question into sub-questions that can be answered independently. | LLM, structured output |
-| `research` | Runs once per sub-question, in parallel (LangGraph `Send`). It chooses and calls the tools and stores their results in the state. | LLM with tools |
+| `research` | Runs once per sub-question, in parallel (LangGraph `Send`). In one round, the LLM chooses the tool calls, which all run, and their results are stored in the state. | LLM with tools |
 | `answer` | Writes the answer from the stored results, with citations. | LLM |
-| `check` | Checks that every cited article appears in the retrieved text. On failure it returns to `answer` with the problem, up to the configured number of retries, then the answer goes out with a warning. | Deterministic |
+| `check` | Finds the cited articles in the answer text ("N. cikk", also in lists such as "99. és 101. cikk") and checks that each appears in the tool results: an article that `search_ai_act` returned, or a source of the calculator. On failure it returns to `answer` with the problem, up to the configured number of retries, then the answer goes out with a warning. | Deterministic |
 
 The state holds the question, the route, the sub-questions, the tool calls with their results per sub-question, the draft answer and the check result.
 
@@ -194,8 +204,8 @@ The state holds the question, the route, the sub-questions, the tool calls with 
 
 | Tool | Input | Output | From |
 |---|---|---|---|
-| `search_ai_act` | A query in Hungarian | The retrieved articles and chunks, with references and scores. It runs the RAG subgraph. | `backend/app/tools/` |
-| `calculate_max_fine` | The breach tier, the worldwide annual turnover in EUR (optional) and the company size | The maximum fine, the rule applied and the articles. If the turnover is missing, it returns the missing input instead of a number. | the toolbox, kind `fine_calculator` |
+| `search_ai_act` | A query in Hungarian | The retrieved articles and chunks, with references and scores. It runs the RAG subgraph. | `src/backend/tools/` |
+| `calculate_max_fine` | The breach tier (one of the reviewed tiers), the worldwide annual turnover in EUR (optional) and the company size (optional) | The maximum fine, the rule applied and the articles. If the turnover or the company size is missing, it returns the missing inputs instead of a number. | the toolbox, kind `fine_calculator` |
 
 `calculate_max_fine` is not retrieval, and no LLM does its arithmetic. The LLM picks the inputs from the question, and the kind's function computes the result from the reviewed entries. Each tier in an entry holds a fixed cap, a percentage of turnover, the rule per company size (the higher or the lower of the two amounts) and its source paragraph.
 
@@ -211,7 +221,7 @@ What the reviewed entries must say, as the AI Act states it (the calculator's te
 - **Large company:** the cap is the higher of the two amounts.
 - **SME or start-up, 99(6):** the lower of the two, in tiers (3)–(5).
 - **Small mid-cap, 99(6a):** the lower of the two, in tiers (4) and (5) only.
-- **SME or small mid-cap under Article 101:** the higher of the two amounts, with a note that the Article 99 relief does not cover Article 101.
+- **SME or small mid-cap under Article 101:** the higher of the two amounts, with a note that the Article 99 relief does not cover Article 101. The calculator adds this note itself, for any tier without a size rule of its own, because the LLM sees one article at a time and cannot know about another article's relief.
 - **Article 100** (fines on EU institutions) is out of scope.
 
 ### RAG subgraph
@@ -249,19 +259,21 @@ As in `DECISIONS.md` (2026-12-20): the LLM is Gemma 4 and the embedding model is
 ```
 compose.yaml
 .env.example                  # secrets only
+pyrightconfig.json            # imports are rooted at src/
 experiments/
   active.txt                  # the name of the active serving config
   ingest/structural-512.yaml  # one ingest config per run
   serving/baseline.yaml       # one serving config; more only when ideas compete
-toolbox/                      # shared by ingest and backend
-  kinds/                      # fine_calculator.py: schema and function, one file per kind
-  load.py                     # reads toolbox.yaml, keeps the reviewed entries
-backend/
-  Dockerfile
-  requirements.txt
-  app/
-    main.py                   # FastAPI: /health, /ws
-    mcp_server.py             # MCP server, own port
+src/                          # the running code: one folder per service, each its own package
+  shared/                     # mounted into backend and ingest
+    toolbox_schema/
+      kinds/                  # fine_calculator.py: schema and function, one file per kind
+      load.py                 # reads toolbox.yaml, keeps the reviewed entries
+  backend/                    # the package `backend`, with its Dockerfile and requirements.txt
+    main.py                   # FastAPI: /health, /ws; starts the MCP server on its own port
+    stream.py                 # one question's graph run as the messages /ws sends
+    sources.py                # the retrieved articles, merged across searches
+    mcp_server.py             # MCP server: search_ai_act, calculate_max_fine, ask
     config.py                 # reads the active serving config and its run
     models.py                 # LLM and embedder from the config
     graph/
@@ -272,17 +284,9 @@ backend/
       state.py
       workflow.py             # wires the RAG subgraph
       nodes/                  # embed.py, search.py, assemble.py
-    tools/                    # search_ai_act.py, toolbox.py (one tool per kind, from the reviewed entries)
-  tests/
-frontend/
-  Dockerfile
-  requirements.txt
-  app.py
-  .streamlit/config.toml
-ingest/
-  Dockerfile
-  requirements.txt
-  ingest/
+    tools/                    # search_ai_act.py, calculate_max_fine.py (from the reviewed fine_calculator entries)
+  frontend/                   # Dockerfile, requirements.txt, app.py, .streamlit/config.toml
+  ingest/                     # the package `ingest`, with its Dockerfile and requirements.txt
     main.py                   # the command: builds one run
     config.py                 # reads experiments/ingest/<run>.yaml
     download.py               # finds or downloads an act by CELEX number
@@ -292,13 +296,16 @@ ingest/
       state.py
       workflow.py             # wires the ingest graph
       nodes/                  # fetch.py, parse.py, analyse.py, validate.py, chunk.py, embed.py, archive.py
-  tests/
+tests/                        # all tests, mounted into the containers; one folder per src/ folder
+  backend/
+  ingest/
+  shared/
 data/                         # bind-mounted, see "Storage"
   sources/
   runs/
   chroma/
   phoenix/
-research/                     # one-off analyses, using the ingest code
+research/                     # one-off analyses, using the code in src/
 ```
 
 The README holds only the commands to run the app for now.
@@ -322,7 +329,7 @@ The README holds only the commands to run the app for now.
    - the chunking.
 2. `docker compose run --rm ingest <run>` builds a run: the chunks and questions collections, plus an archive in which every article has questions and the toolbox has `fine_calculator` entries for Articles 99 and 101 that pass validation. The run shows up as one trace in Phoenix. It also works for a consolidated EUR-Lex act other than the AI Act, given only its CELEX number.
 3. `docker compose up`, and then:
-   - `http://localhost:8000/health` reports healthy;
+   - `http://localhost:8000/health` returns 200 OK;
    - an MCP client lists the three tools and calls each one;
    - a run shows up as a trace in Phoenix.
 4. With the real models, these demo questions get a correct, cited answer in the frontend, and the UI shows the steps:

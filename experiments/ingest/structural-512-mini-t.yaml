@@ -1,0 +1,85 @@
+# An ingest config: its name is the run's name, so a changed config needs a new file.
+# See docs/SPEC.md, "Configuration: experiment files". Secrets (the API keys) are in .env.
+# A minimal dataset for fast development: the beginning of the act and the fine articles.
+# With the toolbox: fine_calculator entries, checked by validate and corrected on a mismatch (task 1.8).
+
+embedding:
+  # Cloudflare Workers AI. Local Ollama: http://host.docker.internal:11434/v1 with qwen3-embedding:0.6b
+  base_url: https://api.cloudflare.com/client/v4/accounts/482d61759b9bbc6594f9225bf5d8dbb6/ai/v1
+  model: "@cf/qwen/qwen3-embedding-0.6b"
+  # Must match the model above: it measures the chunk size. See docs/SPEC.md, "The tokenizer must match".
+  tokenizer: Qwen/Qwen3-Embedding-0.6B
+
+chunking:
+  celex: 02024R1689-20260727  # the consolidated AI Act
+  language: HU
+  limit: 512  # tokens per chunk, without the path
+  articles: [1, 2, 3, 4, 5, 99, 101]  # only these; leave out for all articles
+
+analysis:
+  # Ollama Cloud. Local Ollama: http://host.docker.internal:11434/v1 with gemma4:e4b
+  base_url: https://ollama.com/v1
+  model: gemma4:31b
+  temperature: 0.7  # some variety in the wording
+  max_tokens: 4096  # per answer: the model sometimes loops, and this stops it early
+  attempts: 3  # per article, so a looping answer is retried
+  validation_retries: 2  # corrections per article when its tool entries do not match the text; then the run stops
+  max_concurrency: 8  # articles analysed at the same time
+  questions:  # per_block per started block_tokens of the article (embedding tokenizer), between min and max
+    per_block: 2
+    block_tokens: 500
+    min: 2
+    max: 10
+  # The structured output's descriptions, by model and field: the LLM reads them with the schema.
+  # A model or field left out gets no description. fine_calculator: see src/shared/toolbox_schema/kinds/.
+  schema:
+    ArticleAnalysis:
+      fields:
+        formal: Questions in the regulation's own wording
+        everyday: Questions in everyday wording, as a layperson would ask
+    FineCalculator:
+      description: Fill only if the article itself sets maximum fines as a fixed amount in EUR and a percentage of the annual turnover. One tier per paragraph that sets such amounts.
+    Tier:
+      description: One group of breaches with its own maximum fine.
+      fields:
+        id: A short English snake_case name for the breaches, e.g. prohibited_practice
+        description: The breaches this tier covers, in one Hungarian sentence
+        source: The paragraph that sets the two amounts, e.g. (3)
+        cap_eur: The fixed maximum in EUR, as a whole number, e.g. 35000000
+        turnover_percent: The maximum as a percentage of the worldwide annual turnover, e.g. 7
+        large: "For a large company: the higher or the lower of the two amounts"
+        sme: "For an SME or start-up (kkv, induló innovatív vállalkozás): higher or lower"
+        small_mid_cap: "For a small mid-cap (kis méretű, közepes piaci tőkeértékű vállalat): higher or lower"
+        size_rule_sources: 'The paragraphs that set a different rule for SMEs or small mid-caps, e.g. ["(6)", "(6a)"]; empty if none'
+        note: Anything else the calculation must say, in Hungarian; empty if nothing
+  # Placeholders: {act_title}, {article}, {formal} and {everyday} (how many of each). Write literal braces as {{ }}.
+  prompt: |
+    Az alábbi cikk a(z) {act_title} része.
+
+    Írj a cikkről kérdéseket magyarul, amelyekre a válasz ebben a cikkben van:
+    - {formal} kérdést a rendelet saját szóhasználatával (formal);
+    - {everyday} kérdést hétköznapi szavakkal, ahogy egy cégvezető, fejlesztő vagy állampolgár kérdezné, a rendelet szakkifejezései nélkül (everyday).
+
+    Minden kérdés önmagában is érthető legyen: ne hivatkozzon „erre a cikkre” vagy a cikk számára. A kérdések a cikk különböző részeire vonatkozzanak, ne ismételjék egymást.
+
+    Ha a cikk alapján kitölthető valamelyik eszköz (tool) adatszerkezete, add meg; ha nem, hagyd üresen.
+
+    A cikk:
+
+    {article}
+  # After a failed validation: asks only for the tool entries again.
+  # Placeholders: {act_title}, {article}, {entries} (the ones that failed) and {error}.
+  correction_prompt: |
+    Az alábbi cikk a(z) {act_title} része.
+
+    A cikkből kitöltött eszköz (tool) adatszerkezetek nem egyeznek a cikk szövegével:
+
+    {entries}
+
+    A hiba: {error}
+
+    Javítsd ki az adatszerkezeteket a cikk szövege alapján. Minden számot pontosan abból a bekezdésből vegyél, amelyre hivatkozol. Ha a cikk alapján valamelyik eszköz nem tölthető ki, hagyd üresen.
+
+    A cikk:
+
+    {article}

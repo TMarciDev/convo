@@ -18,7 +18,7 @@ services:
 
   # On demand: docker compose run --rm ingest <run>
   ingest:
-    build: ./ingest
+    build: ./src/ingest
     profiles: [on-demand]
     depends_on: [chroma]  # not phoenix: run would sometimes recreate it; ingest stops with an error if it is down
     environment:
@@ -32,3 +32,26 @@ services:
     volumes:
       - ./data:/app/data
       - ./experiments:/app/experiments
+      - ./src/shared:/app/shared  # the tool kinds, shared with the backend: a change needs no rebuild
+      - ./tests:/app/tests
+
+  # The API on http://localhost:8000, and the MCP server on http://localhost:8001/mcp. Tests: docker compose run --rm --build backend python -m unittest discover -s tests/backend -t .
+  backend:
+    build: ./src/backend
+    ports:
+      - "8000:8000"
+      - "8001:8001"  # MCP, served by the same process
+    depends_on: [chroma, phoenix]
+    environment:
+      CHROMA_HOST: chroma
+      CHROMA_PORT: "8000"
+      PHOENIX_COLLECTOR_ENDPOINT: http://phoenix:6006/v1/traces  # OTLP over HTTP, as in ingest
+      HF_HOME: /app/data/cache/huggingface  # the run's tokenizer, downloaded once
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./data:/app/data
+      - ./experiments:/app/experiments
+      - ./src/shared:/app/shared  # the tool kinds, shared with ingest: a change needs no rebuild
+      - ./tests:/app/tests

@@ -26,6 +26,28 @@ analysis:
     block_tokens: 500
     min: 2
     max: 10
+  # The structured output's descriptions, by model and field: the LLM reads them with the schema.
+  # A model or field left out gets no description. fine_calculator: see src/shared/toolbox_schema/kinds/.
+  schema:
+    ArticleAnalysis:
+      fields:
+        formal: Questions in the regulation's own wording
+        everyday: Questions in everyday wording, as a layperson would ask
+    FineCalculator:
+      description: Fill only if the article itself sets maximum fines as a fixed amount in EUR and a percentage of the annual turnover. One tier per paragraph that sets such amounts.
+    Tier:
+      description: One group of breaches with its own maximum fine.
+      fields:
+        id: A short English snake_case name for the breaches, e.g. prohibited_practice
+        description: The breaches this tier covers, in one Hungarian sentence
+        source: The paragraph that sets the two amounts, e.g. (3)
+        cap_eur: The fixed maximum in EUR, as a whole number, e.g. 35000000
+        turnover_percent: The maximum as a percentage of the worldwide annual turnover, e.g. 7
+        large: "For a large company: the higher or the lower of the two amounts"
+        sme: "For an SME or start-up (kkv, induló innovatív vállalkozás): higher or lower"
+        small_mid_cap: "For a small mid-cap (kis méretű, közepes piaci tőkeértékű vállalat): higher or lower"
+        size_rule_sources: 'The paragraphs that set a different rule for SMEs or small mid-caps, e.g. ["(6)", "(6a)"]; empty if none'
+        note: Anything else the calculation must say, in Hungarian; empty if nothing
   # Placeholders: {act_title}, {article}, {formal} and {everyday} (how many of each). Write literal braces as {{ }}.
   prompt: |
     Az alábbi cikk a(z) {act_title} része.

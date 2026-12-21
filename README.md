@@ -6,7 +6,10 @@ Needs Docker with Compose. Run from the repository root.
 2. Start Chroma (http://localhost:8010) and Phoenix (http://localhost:6006): `docker compose up -d chroma phoenix`
 3. Build a run from `experiments/ingest/<run>.yaml`: `docker compose run --rm --build ingest structural-512-mini`
    It downloads the act if it is not in `data/sources/`, chunks and embeds it, has the LLM write questions per article, refuses to overwrite an existing run, and logs one trace to the Phoenix project `ingest`. `structural-512-mini` keeps only Articles 1–5, 99 and 101, for fast development (`chunking.articles` in the config).
-4. Test: `docker compose run --rm --build --entrypoint python ingest -m unittest discover -s tests -t .`
+4. Test: `docker compose run --rm --build --entrypoint python ingest -m unittest discover -s tests/ingest -t .`, the toolbox schema: `docker compose run --rm --entrypoint python ingest -m unittest discover -s tests/shared -t .`, and the backend: `docker compose run --rm --build backend python -m unittest discover -s tests/backend -t .`
+5. Review the tool entries in the run's `toolbox.yaml`: check each against the article, correct it if needed and set `reviewed: true`. The backend uses only reviewed entries.
+6. Start the backend: `docker compose up -d --build backend`. `http://localhost:8000/health` returns 200 OK, and `ws://localhost:8000/ws` answers `{"question": ...}` with a message per graph node, the sources, the answer's markdown token by token, and then the whole result (see `docs/SPEC.md`, "Backend"). It serves the run named in the active serving config (`experiments/active.txt`), which is read again for every question, and logs to the Phoenix project `backend`.
+   The same process serves the MCP server at `http://localhost:8001/mcp` (streamable HTTP, JSON responses), with the tools `search_ai_act`, `calculate_max_fine` and `ask`.
 
 All stored data is under `data/`: acts in `sources/`, run archives in `runs/`, Chroma in `chroma/`, Phoenix traces in `phoenix/`.
 
