@@ -1,0 +1,79 @@
+services:
+  chroma:
+    image: chromadb/chroma:1.5.9
+    ports:
+      - "8010:8000"
+    volumes:
+      - ./data/chroma:/data
+
+  phoenix:
+    image: arizephoenix/phoenix:23.2.0
+    ports:
+      - "6006:6006"
+    environment:
+      PHOENIX_WORKING_DIR: /mnt/data
+      PHOENIX_ENABLE_AUTH: "false"  # local stack, no login
+    volumes:
+      - ./data/phoenix:/mnt/data
+
+  # On demand: docker compose run --rm ingest <run>
+  ingest:
+    build: ./src/ingest
+    profiles: [on-demand]
+    depends_on: [chroma]  # not phoenix: run would sometimes recreate it; ingest stops with an error if it is down
+    environment:
+      CHROMA_HOST: chroma
+      CHROMA_PORT: "8000"
+      PHOENIX_COLLECTOR_ENDPOINT: http://phoenix:6006/v1/traces  # OTLP over HTTP; Phoenix's gRPC port refuses other containers
+      HF_HOME: /app/data/cache/huggingface  # the tokenizer, downloaded once
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./data:/app/data
+      - ./experiments:/app/experiments
+      - ./src/shared:/app/shared  # the tool kinds, shared with the backend: a change needs no rebuild
+      - ./tests:/app/tests
+
+  # The API on http://localhost:8000, and the MCP server on http://localhost:8001/mcp. Tests: docker compose run --rm --build backend python -m unittest discover -s tests/backend -t .
+  backend:
+    build: ./src/backend
+    ports:
+      - "8000:8000"
+      - "8001:8001"  # MCP, served by the same process
+    depends_on: [chroma, phoenix]
+    environment:
+      CHROMA_HOST: chroma
+      CHROMA_PORT: "8000"
+      PHOENIX_COLLECTOR_ENDPOINT: http://phoenix:6006/v1/traces  # OTLP over HTTP, as in ingest
+      HF_HOME: /app/data/cache/huggingface  # the run's tokenizer, downloaded once
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./data:/app/data
+      - ./experiments:/app/experiments
+      - ./src/shared:/app/shared  # the tool kinds, shared with ingest: a change needs no rebuild
+      - ./tests:/app/tests
+
+  # The chat UI on http://localhost:8501, talking to the backend's /ws
+  frontend:
+    build: ./src/frontend
+    ports:
+      - "8501:8501"
+    depends_on: [backend]
+    environment:
+      BACKEND_WS: ws://backend:8000/ws
+
+  # On demand, with the backend up: docker compose run --rm eval load [--sample N]
+  eval:
+    build: ./src/eval
+    profiles: [on-demand]
+    depends_on: [backend]
+    environment:
+      MCP_URL: http://backend:8001/mcp
+    volumes:
+      - ./data:/app/data
+      - ./experiments:/app/experiments  # read for the record of the run: the active serving config and its model
+      - ./src/shared:/app/shared  # the logging setup
+      - ./tests:/app/tests

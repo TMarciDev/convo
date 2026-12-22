@@ -2,9 +2,9 @@
 
 The ordered list of tasks that takes us from the current state to the spec. Each task should fit in one session and have a check that clearly passes or fails.
 
-Later tasks can stay rough until the earlier ones have answered their open questions. Finished tasks are ticked, and git history holds the details.
+A later task gets its check when the task before it is done. Finished tasks are ticked and kept to one line; git history holds the details.
 
-Tasks are numbered `<phase>.<task>`, for example 1.3, so that they can be referred to by number. A number never changes once given. A task added later takes the next free number in its phase, even if it is listed earlier, and a split task becomes a and b, for example 1.7a and 1.7b.
+Tasks are numbered `<phase>.<task>`, for example 1.3, so that they can be referred to by number. The numbers follow the listed order. When a task is added, split or dropped, the tasks after it are renumbered, and every reference to them in the docs and configs is updated.
 
 Task format:
 
@@ -16,67 +16,64 @@ Task format:
 
 ## The big picture
 
-Four phases. The assignment in `task_overview.md` is complete at the end of phase 2. Phases 3 and 4 improve it, and only by measurement (see `DECISIONS.md`, 2026-12-20).
+Four phases. The assignment in `task_overview.md` is complete at the end of phase 2. Phase 3 improves it, and only by measurement (see `DECISIONS.md`, 2026-12-20). Phase 4 adds sources (see `DECISIONS.md`, "The extra sources move to phase 4").
 
 1. **Minimal agentic RAG chatbot.** Services run by Docker Compose (see `SPEC.md`).
    - One source: the consolidated AI Act, which already has the 2026 amendments merged in.
-   - An on-demand chunker: structural chunks (512), two generated questions per chunk, one Chroma collection per run and an archive in git.
-   - A FastAPI backend with the LangGraph main workflow and the RAG subgraph, plus an MCP server on its own port.
+   - An on-demand ingest pipeline (LangGraph): structural chunks (512), questions and toolbox entries generated per article by an LLM, Chroma collections per run and an archive in git.
+   - A FastAPI backend with the LangGraph main workflow and the RAG subgraph, plus an MCP server on its own port in the same process.
    - A Streamlit frontend and Phoenix tracing.
 2. **Evaluation and stress testing**, as an on-demand `eval` service.
-   - Retrieval: the generated questions, labelled with the chunk they came from, some of them checked by hand. Measures context relevance: recall at 1, 5 and 10, MRR, context tokens.
-   - Answers: 10–20 harder questions (several articles, everyday wording, upper limits, out of scope), scored by an LLM judge.
-   - Load: 50–200 queries, latency per node, the main bottleneck and 1–2 optimizations.
+   - Load: the questions of `data/eval/` (118 in the first run), all at once, with the latency per node, the main bottleneck and 1–2 optimizations.
+   - Retrieval: the generated questions, labelled with the article they came from. Measures context relevance: recall at 1, 5 and 10, MRR, context tokens.
+   - Answers: a mini set of 21 Hungarian questions, the nodes measured against labels and the answers scored by a gemma4 judge.
    - The README sections the assignment asks for.
-3. **More sources.** The recitals of the original act and the amending act 2026/1744, each in its own index or tool, so the bot can explain why a rule exists and what changed. Possibly as subagents that the main workflow calls. See `RESEARCH.md`, "Each source has one role".
-4. **Smarter retrieval.** The retrieval tests A–F and the optional components from `RESEARCH.md` (query rewriting, exact-reference lookup, point-level index, BM25, reranking), each kept only if the phase 2 benchmark shows it helps.
+3. **Smarter retrieval.** The retrieval tests A–F and the optional components from `RESEARCH.md` (query rewriting, exact-reference lookup, point-level index, BM25, reranking), each kept only if the phase 2 benchmark shows it helps. Also the exact-reference lookup and suggested questions from a questions collection.
+4. **More sources**, so the bot can explain what changed and why a rule exists: the amending act (EU) 2026/1744 (its change points and recitals) and the recitals of the original act (EU) 2024/1689. The starting design is in `DECISIONS.md` (2026-12-21).
 
 ## Phase 1: minimal chatbot
 
-- [x] **1.1 Measure article sizes and build the chunking logic**
-  - Goal: know how many articles need splitting, and have a tested splitter the app can reuse
-  - Check: `python -m unittest discover tests` passes with no skipped tests
-- [x] **1.2 Write the spec for phase 1**
-  - Goal: `SPEC.md` describes the user, the services, the workflow nodes, the tools and the success criteria, agreed in an interview
-  - Check: the spec's "Open questions" section is empty
-- [ ] **1.3 Project skeleton**
-  - Goal: `compose.yaml` with `chroma` and `phoenix`; the `chunker` service, with `src/chunking.py`, `src/download-eurlex.py` and their tests moved into it; `.env.example` reduced to secrets; a README with the run commands; the commands in `CLAUDE.md` updated
-  - Check: `docker compose up chroma phoenix` starts both, and the chunker's tests pass in its container
-- [ ] **1.4 Chunker: chunks into Chroma**
-  - Goal: `docker compose run --rm chunker` downloads an act by its CELEX number, chunks it, embeds it into a new named collection and writes the run archive
-  - Check: the `structural-512` collection has the same number of chunks as `chunks.jsonl`, and the top hit for "tiltott MI-gyakorlatok" is in Article 5. A second act builds too.
-- [ ] **1.5 Chunker: question generation**
-  - Goal: a LangChain chain writes one formal and one everyday question per chunk into `questions.jsonl`
-  - Check: every chunk has two questions, each pointing to an existing chunk, and the run appears in Phoenix
-- [ ] **1.6 Fine calculator tool**
-  - Goal: `calculate_max_fine` as specified, with no LLM
-  - Check: unit tests pass for every tier and company size, for the point where the two caps cross, and for a missing turnover
-- [ ] **1.7 RAG subgraph and search tool**
-  - Goal: the `embed` → `search` → `assemble` subgraph over the active collection, used through `search_ai_act`
-  - Check: unit tests with a fake embedder pass for the grouping, the removal of contained hits and the token cap
-- [ ] **1.8 Main workflow**
-  - Goal: the six-node graph with conditional routing, parallel research and the citation check, one node per file
-  - Check: unit tests with a fake LLM pass for every route: refuse, single, multi-part, and a failed citation followed by a retry
-- [ ] **1.9 Backend service**
-  - Goal: FastAPI with `/health` and the streaming `/ws`, runs in a thread pool, the run config re-read on every request, and Phoenix tracing
-  - Check: `/health` opens in a browser; a test client gets one message per node, then the answer; two questions run at the same time; a changed model in `config/backend.yaml` takes effect without a restart
-- [ ] **1.10 MCP server**
-  - Goal: `search_ai_act`, `calculate_max_fine` and `ask` on their own port
-  - Check: an MCP client lists the three tools and calls each one
-- [ ] **1.11 Streamlit frontend**
-  - Goal: dark theme, new chat, chat list, markdown answers, the disclaimer and the step expander
-  - Check: with the real models, the five demo questions in `SPEC.md` get correct, cited answers
+- [x] **1.1 Article sizes and the structural splitter**: how many articles need splitting, and a tested splitter
+- [x] **1.2 Spec for phase 1**: `SPEC.md` agreed in an interview
+- [x] **1.3 Project skeleton**: Compose with pinned `chroma` and `phoenix`, state in `data/`, secrets in `.env`
+- [x] **1.4 The AI Act into Chroma**: chunks with their path embedded into `chunks-<run>`, and the run archive
+- [x] **1.5 Ingest graph and split configs**: `ingest` as a traced LangGraph graph; separate ingest and serving configs
+- [x] **1.6 Other EUR-Lex layouts**: the parser also reads the GDPR and DSA layouts
+- [x] **1.7 Article analysis and questions**: questions per article by size, and the minimal dataset mode
+- [x] **1.8 Toolbox and the fine calculator**: the `fine_calculator` kind, `validate` with retries, reviewed `toolbox.yaml`
+- [x] **1.9 RAG subgraph and search tool**: `embed` → `search` → `assemble`, used through `search_ai_act`
+- [x] **1.10 Main workflow**: six nodes, conditional routing, parallel research, citation check
+- [x] **1.11 Backend service**: `/health`, streaming `/ws`, config re-read per question, Phoenix tracing
+- [x] **1.12 MCP server**: `search_ai_act`, `calculate_max_fine` and `ask` on port 8001
+- [x] **1.13 Conversation history**: per connection, within the `history` limits, in `analyse` and `answer`
+- [x] **1.14 Streamlit frontend**
+  - Goal: chats, streamed markdown answers, disclaimer and step expander
+  - Check: with the real models and the current `baseline` prompts, the four demo questions in `SPEC.md` get correct, cited answers, recorded in `EXPERIMENTS.md`
 
 ## Phase 2: evaluation and stress testing
 
-Rough until phase 1 is done. These requirements are fixed already:
-- **Load test:** run all 50–200 queries on the cloud model, and a smaller sample on local `gemma4:e4b`, because a full local run on the laptop CPU could take hours. Report both, with latency per node.
-- **Bottleneck:** name the main bottleneck from the per-node latencies, and propose 1–2 concrete optimizations, ideally with one of them measured.
+The questions are in `data/eval/qa-*.jsonl`: a–c are 115 questions with reference answers collected from the web, asked as they are (mostly English), d holds 3 fine questions with a known tier, and e holds 7 Hungarian questions of the functional evaluation (2.2).
 
-## Phase 3: more sources
+- [x] **2.1 Load test with per-node timings**
+  - Goal: the backend records each node run (also each parallel research and each RAG subgraph node) with its start, its seconds and its LLM and tool seconds, in the `answer` and `error` messages and so in MCP `ask`; the on-demand `eval` service sends every question of `data/eval/qa-*.jsonl` at the same time through MCP `ask` and writes `data/eval/results/<time>-<serving>-<model>/` with `answers.jsonl` (each question, its reference answer and the whole graph output, for the LLM judge), `run.json` and `latency.md` (per question: wait, setup and graph time; per node: mean, p50, p95, max, LLM and tool time)
+  - Check: the backend tests pass and Pyright reports 0 errors; `docker compose run --rm --build eval load` on the cloud model writes 118 answers and a `latency.md` that names the slowest node; `docker compose run --rm eval load --sample 10` on local `gemma4:e4b` writes one too
+- [ ] **2.2 Functional evaluation**
+  - Goal: a mini set of 21 Hungarian questions (the 14 answered Hungarian questions of the 2.1 run and 7 new ones in `qa-e.jsonl`), labelled in `data/eval/functional/labels.jsonl` with their category, the expected route, articles and fine; `research/functional-eval.ipynb` measures the nodes (scope, fine, retrieved articles, citation check) and has a gemma4 judge (`experiments/eval/judge.yaml`) score each answer as correct, partly correct, wrong or correctly declined
+  - Check: the eval tests pass and Pyright reports 0 errors; `docker compose run --rm --build eval load --dataset qa-e` answers the 7 new questions; the notebook runs end to end with all 21 verdicts in `data/eval/functional/judge.jsonl`, and the README table is filled
+- [ ] **2.3 Context relevance**
+  - Goal: the generated questions of the served run's `questions.jsonl`, each labelled with its article and without the few with non-Latin characters (see `EXPERIMENTS.md`, 2026-12-21), sent through MCP `search_ai_act`: recall at 1, 5 and 10, MRR and context tokens, at article level
+  - Check: set when 2.2 is done
+- [x] **2.4 Bottleneck and optimizations**
+  - Goal: the main bottleneck named from the per-node latencies of 2.1, and 1–2 concrete optimizations, ideally with one of them measured
+  - Check: set when 2.3 is done
+- [ ] **2.5 README**
+  - Goal: the README sections the assignment asks for: the problem and objectives, the architecture and design decisions, the functional evaluation results, the performance test results, and installation and run instructions
+  - Check: set when 2.4 is done
 
-Rough until phase 2 is done.
+## Phase 3: smarter retrieval
 
-## Phase 4: smarter retrieval
+Tasks are written when phase 2 is done.
 
-Rough until phase 2 is done.
+## Phase 4: more sources
+
+Tasks are written when phase 3 is done.

@@ -6,7 +6,6 @@ Claude Code loads this file into every session. Keep it short: only commands, ru
 
 Read these when the task needs them, not by default.
 
-- `task_overview.md`: the original assignment. Do not edit it.
 - `docs/SPEC.md`: what we are building and how we know it is right.
 - `docs/ROADMAP.md`: the remaining tasks, in order.
 - `docs/DECISIONS.md`: why things are the way they are.
@@ -22,9 +21,20 @@ Read these when the task needs them, not by default.
 
 ## Commands
 
-Run from the repository root, in a Python 3.11 virtual environment.
+Run from the repository root. The services run in Docker, see `README.md`.
 
-- Setup: `python -m pip install -r research/requirements.txt` (includes the app's `requirements.txt`)
-- Get the AI Act: `python src/download-eurlex.py 02024R1689-20260727 -l HU`
-- Test: `python -m unittest discover tests` (the AI Act tests are skipped if it is not downloaded)
-- Re-run the article analysis: `python -m nbconvert --to notebook --execute --inplace research/article-analysis.ipynb`
+- Get an act without building a run: `docker compose run --rm --entrypoint python ingest -m ingest.download 02024R1689-20260727 -l HU`
+- Build a run from `experiments/ingest/<run>.yaml`: `docker compose run --rm --build ingest <run>`
+- Test ingest: `docker compose run --rm --build --entrypoint python ingest -m unittest discover -s tests/ingest -t .` (the AI Act tests are skipped if it is not in `data/sources/`)
+- Test the toolbox schema: `docker compose run --rm --entrypoint python ingest -m unittest discover -s tests/shared -t .` (the reviewed-run tests are skipped until `data/runs/structural-512-mini-t/toolbox.yaml` is reviewed)
+- Test the backend: `docker compose run --rm --build backend python -m unittest discover -s tests/backend -t .`
+- Test eval: `docker compose run --rm --build --entrypoint python eval -m unittest discover -s tests/eval -t .`
+- Load test, with the backend up (all questions of `data/eval/qa-*.jsonl` at once through MCP `ask`; `--sample N` for a local model, `--dataset qa-e` for one set): `docker compose run --rm --build eval load`
+- Local setup for research, in the Python 3.11 virtual environment `.venv` (activate it in Git Bash with `source .venv/Scripts/activate`): `python -m pip install -r research/requirements.txt`. Not in the global Python, where another `langchain` conflicts with our `langgraph`.
+- Test ingest and the toolbox schema locally: `PYTHONPATH=src python -m unittest discover -s tests/ingest -t .` and the same with `tests/shared`
+- Type-check, with that environment active, before calling a change done: `npx -y pyright src tests` (must report 0 errors)
+- Re-run the article analysis (ask first, it rewrites the saved results): `python -m nbconvert --to notebook --execute --inplace research/article-analysis.ipynb`
+
+Gotchas:
+- `NotebookEdit` clears the outputs of the cell it edits.
+- `ingest` has a Compose profile, so `docker compose up` does not start it.

@@ -1,27 +1,23 @@
 # Experiments
 
-The record of our research and measurements: data analysis, evaluation runs and performance tests. It shows whether a change made the system better, including the attempts that did not work.
+What we measured and what it changed, compressed; git history has the full entries. Change one thing at a time against a baseline on the same test set. Add new entries at the top as `## Date: question`, then setup (with the command), result, conclusion.
 
-Change one thing at a time and compare against a baseline on the same test set. Add new entries at the top.
+## 2026-12-21: Demo questions on the whole act (`structural-512-t`, `gemma4:31b`)
+- Before prompt changes: exact reference 5(1)(a) wrong (chunk not retrieved); everyday wording partly right (missed 5(1)(f)); deployer obligations partly right (no date, Article 113 not retrieved); fine wrong (`decompose` split turnover and size apart, so no calculation, and the lower cap was given); out of scope correct.
+- Changed `decompose`, `research`, `answer` prompts and `refuse` (sub-questions keep the facts, fine questions not split, direct answer first, fine rule only from the calculator).
+- Conclusion: keep; effect measured in phase 2. The exact reference needs phase 3's exact-reference lookup.
 
-Entry format:
+## 2026-12-21: Can serving switch from gemma4 to another model?
+- `json_schema` structured output: only `gemma4:31b` returned JSON on Ollama Cloud. With `function_calling`: gemma4, glm-5.3-flash, mimo-v2.6-flash, deepseek-v4.1-flash, mistral-large-4 passed; gpt-oss (both sizes) and minimax failed `decompose`, and gpt-oss:120b marked a fine question out of scope.
+- Conclusion: stay with gemma4.
 
-```markdown
-## YYYY-MM-DD: Question
-- Setup: what was changed or analysed, the commit, and the command to reproduce it
-- Result: the numbers, before and after
-- Conclusion: keep, revert or investigate, and why
-```
+## 2026-12-21: Clean Hungarian in generated questions
+- Other cloud models were no cleaner than `gemma4:31b`, and every model must also run offline.
+- `structural-512-q` (temperature 0.5, "Csak magyar szavakat használj."): 119 articles, 646 questions in 2 minutes; 5 (0.8%) contain non-Latin words, same rate as at 0.7.
+- Conclusion: keep gemma4:31b; phase 2 drops the questions with non-Latin characters.
 
-## 2026-12-19: Do most articles have to be split?
-- Setup: the 119 articles of the Hungarian consolidated AI Act (2026-07-27), measured in XLM-RoBERTa tokens (used by BGE-M3 and multilingual-E5). Not committed yet. Reproduce with `research/article-analysis.ipynb`.
-- Result: median 535 tokens, 90th percentile 1292, maximum 4374. Seven outliers above 1622 tokens: articles 3, 5, 57, 60, 75a, 26 and 75.
-
-  | Limit | Articles split | Chunks | Median chunk | Largest chunk |
-  |---|---|---|---|---|
-  | 256 | 91 (76%) | 491 | 193 | 348 |
-  | 512 | 60 (50%) | 247 | 359 | 511 |
-  | 1024 | 22 (18%) | 153 | 490 | 1024 |
-  | 2048 | 3 (3%) | 123 | 539 | 2027 |
-
-- Conclusion: half of the articles need splitting at 512 and few at 1024, so splitting is required but not for most at larger limits. At 256, 11 chunks stay over the limit because they have no smaller legal unit. Use 512 and 1024 as the candidates for the retrieval test.
+## 2026-12-19/21: Chunk sizes
+- 119 articles, median 535 / p90 1292 / max 4374 XLM-RoBERTa tokens (`research/article-analysis.ipynb`). At 512, half the articles split; at 1024, 18%.
+- With Qwen3-Embedding's tokenizer (~1.7× more tokens for Hungarian), 512 gives 462 chunks (median 392, 8 over the limit as unsplittable units) vs. 247 with XLM-RoBERTa.
+- Short title instead of the 475-token full title: best distance for "tiltott MI-gyakorlatok" 0.403 → 0.335.
+- Conclusion: 512 with Qwen's tokenizer and the short title; phase 3 compares 512 with 1024.

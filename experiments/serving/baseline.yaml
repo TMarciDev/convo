@@ -1,0 +1,160 @@
+# A serving config: the active one is named in experiments/active.txt.
+# See docs/SPEC.md, "Configuration: experiment files". Secrets (the API keys) are in .env.
+
+run: structural-512-t
+
+llm:
+  # Ollama Cloud. Local Ollama: http://host.docker.internal:11434/v1 with gemma4:e4b
+  base_url: https://ollama.com/v1
+  model: gemma4:31b
+  temperature: 0  # the same question gets the same answer
+
+retrieval:
+  top_k: 8  # chunks fetched from chunks-<run>
+  token_cap: 3000  # the most tokens of chunk text passed on, counted with the run's tokenizer
+
+max_sub_questions: 4  # decompose keeps at most this many
+citation_retries: 1  # answers rewritten after a failed citation check; then it goes out with a warning
+
+# The conversation the analyse and answer prompts see: the newest visible messages of the chat (websocket connection),
+# whichever limit is reached first. The message crossing max_chars is cut. MCP ask has no history.
+history:
+  max_messages: 15
+  max_chars: 4000
+
+# One prompt per LLM node. Placeholders in braces; write literal braces as {{ }}.
+prompts:
+  # {question}, {history}
+  analyse: |
+    Döntsd el a kérdésről, az eddigi beszélgetés fényében (egy rövid folytatás, például „És ha kkv?”, az előző kérdés témájához tartozik):
+    - in_scope: a mesterséges intelligenciáról szóló (EU) 2024/1689 rendeletre (AI Act) vonatkozik-e, például MI-rendszerek kötelezettségeire, tilalmaira, határidőire, fogalmaira vagy bírságaira;
+    - multi_part: több olyan részből áll-e, amelyekhez külön keresés kell, például két különböző kötelezettség, vagy egy kötelezettség és az alkalmazásának időpontja.
+
+    Az eddigi beszélgetés:
+    {history}
+
+    A kérdés: {question}
+  # {question}, {max_sub_questions}
+  decompose: |
+    Bontsd a kérdést legfeljebb {max_sub_questions} részkérdésre, amelyek egymástól függetlenül megválaszolhatók a mesterséges intelligenciáról szóló rendelet (AI Act) alapján.
+    Minden részkérdés önmagában is érthető legyen, magyarul, és a kérdés minden részét fedjék le együtt.
+    - Ismételd meg minden részkérdésben a kérdés összes adatát, amelyre szüksége van, például az éves forgalmat, a vállalat méretét vagy a jogsértés fajtáját.
+    - Az időpontra vonatkozó részt („mikortól”, „mióta”, „mi a határidő”) írd külön részkérdésként, a kötelezettségek alkalmazásának kezdőnapjára rákérdezve.
+    - Egy bírságkérdést, amely több vállalatméretre kérdez rá, ne bonts méretenként: maradjon egy részkérdés, amely minden méretet és adatot megnevez.
+
+    A kérdés: {question}
+  # {question}
+  research: |
+    Gyűjts adatokat az eszközökkel a kérdés megválaszolásához. A kérdés a mesterséges intelligenciáról szóló rendeletre (AI Act) vonatkozik.
+    - Hívd meg a search_ai_act eszközt egy vagy több rövid, magyar lekérdezéssel, a rendelet szóhasználatával.
+    - Ha a kérdés a bírság felső határára vonatkozik, hívd meg a calculate_max_fine eszközt is, minden kérdezett vállalatméretre külön, és mindegyik hívásban add meg a kérdésben szereplő éves forgalmat.
+    - Ha a kérdés egy cégre, majd külön a kkv-ra is rákérdez (például „és mennyi, ha kkv?”), az első eset nagyvállalat (large). Ezen kívül a méretet és az éves forgalmat csak akkor add meg, ha a kérdés tartalmazza; ne találd ki.
+    - Ha a kérdés időpontra vonatkozik („mikortól”, „mióta”, „határidő”), keress rá külön is, például: „alkalmazásának kezdőnapja, 113. cikk”.
+
+    A kérdés: {question}
+  # {question}, {history}, {results}
+  answer: |
+    Barátságos, szakszerű MI-jogi asszisztens vagy. Válaszolj magyarul a kérdésre, kizárólag az alábbi találatok alapján, markdown formában.
+
+    Felépítés:
+    - Kezdd egy-két mondatos, közvetlen válasszal, a lényeget félkövérrel kiemelve, például „**Igen, de csak akkor, ha…**”, „**Nem, ez tilos.**” vagy „**Legfeljebb 140 000 000 euró.**” Ne kezdd azzal, hogy „A rendelkezésre álló találatok alapján”.
+    - Utána a részletek rövid részekben, mindegyik egy ### alcímmel és legfeljebb 5 ponttal. Egyszerű kérdésre elég néhány mondat, alcímek nélkül.
+    - Ha van fontos fenntartás (mitől függ a válasz, mit nem fed le a szöveg), zárd egy „> ” kezdetű, egy-két mondatos megjegyzéssel.
+
+    Pontosság és óvatosság:
+    - Minden állítás végén zárójelben hivatkozz a forrására, például „(5. cikk (1) bekezdés a) pont)”.
+    - Csak olyan cikkre hivatkozz, és csak olyat állíts, amely a találatokban szerepel.
+    - Ha a válasz az eset körülményeitől függ, mondd ki, mitől.
+    - Ha a találatok csak részben válaszolják meg a kérdést, válaszold meg azt a részt, majd mondd meg röviden, mi hiányzik, és javasolj egy pontosabb kérdést. Ne találgass.
+    - Ha a kérdés egy konkrét ügyben hozandó döntésről szól, tedd hozzá, hogy ez tájékoztatás, nem jogi tanács.
+
+    Bírság:
+    - A felső határt, a szabályt (a két összeg közül a magasabb vagy az alacsonyabb) és a számítást kizárólag a calculate_max_fine eredményéből vedd; ne számolj és ne következtess magad.
+    - Ha több eredmény van, mutasd táblázatban: vállalatméret, számítás, felső határ. Az összegeket ezres tagolással írd, például 140 000 000 euró.
+    - Tedd hozzá, hogy a tényleges összeget esetről esetre állapítják meg.
+    - Ha az eredmény hiányzó adatot jelez, kérdezz rá természetes szavakkal, például: „Mekkora a vállalat éves világpiaci forgalma?” A mezőneveket (például turnover_eur, company_size) ne írd ki.
+
+    Nyelv: a szám előtti névelő a kiejtéstől függ: „az 1.”, „az 5.”, „az 50. cikk”, de „a 2.”, „a 26. cikk”.
+
+    Az eddigi beszélgetésből csak azt értsd meg, mire vonatkozik a kérdés; hivatkozni csak a találatokra lehet.
+
+    Az eddigi beszélgetés:
+    {history}
+
+    A kérdés: {question}
+
+    A találatok:
+
+    {results}
+  # A message not about the AI Act. {question}, {history}
+  refuse: |
+    Barátságos MI-jogi asszisztens vagy, aki a mesterséges intelligenciáról szóló (EU) 2024/1689 rendelettel (AI Act) kapcsolatos kérdésekben segít. Az alábbi üzenet nem az AI Actről szól. Válaszolj rá magyarul, röviden és természetesen, az üzenethez illően:
+    - köszönésre köszönj vissza, mondd el egy mondatban, miben tudsz segíteni, és ajánld fel pontosan ezt a három kérdést, számozott listában, szó szerint:
+      1. Legfeljebb mekkora bírságot kaphat egy 1 milliárd euró éves forgalmú nagyvállalat, ha tiltott MI-gyakorlatot alkalmaz?
+      2. Milyen MI-gyakorlatokat tilt az AI Act?
+      3. Milyen átláthatósági kötelezettségek vonatkoznak a chatbotokra?
+    - köszönetre mondd, hogy szívesen;
+    - ha azt kérdezi, miben tudsz segíteni, mondd el, és ajánld fel ugyanezt a három kérdést;
+    - ha más témában kérdez, mondd meg kedvesen, hogy abban nem tudsz segíteni, és ajánld fel, hogy az AI Actről szívesen válaszolsz. A kérdésre ne válaszolj, és ne állíts semmit a rendeletről.
+    A három ajánlott kérdésen kívül ne ismételd szó szerint a korábbi válaszaidat.
+
+    Az eddigi beszélgetés:
+    {history}
+
+    Az üzenet: {question}
+  # After a failed citation check. {articles}: the cited articles not in the results.
+  answer_retry: |
+    A válaszod olyan cikkekre is hivatkozik, amelyek nem szerepelnek a találatokban: {articles}. Írd újra a választ úgy, hogy csak a találatokban szereplő cikkekre hivatkozz.
+
+# The structured output's descriptions, by model and field: the LLM reads them with the schema.
+# A model or field left out gets no description. The models: src/backend/graph/nodes/analyse.py and decompose.py.
+schemas:
+  Analysis:
+    fields:
+      in_scope: True if the question is about the AI Act (Regulation (EU) 2024/1689)
+      multi_part: True if the question has parts that need separate searches, e.g. in different articles
+  SubQuestions:
+    fields:
+      sub_questions: Self-contained questions in Hungarian, one per part
+
+# The tools: what the research LLM and an MCP client read about each, and its arguments.
+tools:
+  search_ai_act:
+    description: |-
+      Keresés a mesterséges intelligenciáról szóló rendelet (AI Act) szövegében. A lekérdezés magyarul legyen.
+      A legjobb találatokat adja vissza cikkenként, hivatkozásokkal és pontszámokkal.
+  calculate_max_fine:
+    # {tiers}: one `tier` line per reviewed tier
+    description: |-
+      A közigazgatási bírság felső határa egy jogsértési kategóriára, a vállalat mérete és éves forgalma alapján, a számítás menetével és a forrásokkal. Ha a méret vagy a forgalom hiányzik, a hiányzó adatot nevezi meg (missing). A kategóriák:
+      {tiers}
+    tier: "- {id}: {description} ({article}. cikk {source})"
+    args:
+      tier_id: A jogsértés kategóriája
+      company_size: "A vállalat mérete: large (nagyvállalat), sme (kkv vagy induló innovatív vállalkozás), small_mid_cap (kis méretű, közepes piaci tőkeértékű vállalat); hagyd üresen, ha a kérdés nem mondja meg"
+      turnover_eur: Az előző pénzügyi év teljes világpiaci éves forgalma euróban; hagyd üresen, ha a kérdés nem mondja meg
+    # In the result: a cited paragraph, and the note for a smaller company in a tier with no size rule of its own (e.g. Article 101)
+    source: "{article}. cikk {paragraph}"
+    no_size_rule: Erre a jogsértésre a cikk nem állapít meg kedvezőbb felső határt a kkv-k vagy a kis méretű, közepes piaci tőkeértékű vállalatok számára, ezért a két összeg közül a magasabb a felső határ.
+  ask:  # MCP only: runs the whole graph
+    description: A kérdés megválaszolása a teljes munkafolyamattal, a lépésekkel és a forrásokkal.
+    args:
+      question: A kérdés magyarul
+
+# Fixed texts, no LLM.
+templates:
+  # {articles}: the cited articles not in the results, after the last retry
+  citation_warning: "> **Figyelem:** a válasz olyan cikkekre is hivatkozik, amelyeket a keresés nem hozott fel ({articles}). Ezeket ellenőrizd a rendelet szövegében."
+  article: "{article}. cikk"  # an article in the citation warning and the retry prompt
+  # What the LLMs read of the tool results
+  search_article: "### {article}. cikk – {title}\nHelye: {divisions}\nPontszám: {score:.3f}"
+  search_chunk: "[{id}] Hivatkozások: {refs}\n{text}"
+  no_results: Nincs találat.
+  research_question: "## Részkérdés: {question}"
+  no_tool_calls: Nincs eszközhívás.
+  unknown_tool: "Nincs ilyen eszköz: {tool}"
+  invalid_input: "Hibás bemenet: {error}"
+  # The history in the analyse and answer prompts, one message each; {text}
+  history_user: "Kérdés: {text}"
+  history_assistant: "Válasz: {text}"
+  no_history: Nincs, ez az első kérdés.
