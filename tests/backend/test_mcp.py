@@ -12,7 +12,7 @@ import uvicorn
 import yaml
 from mcp import Client
 
-from backend.graph.state import Resources
+from backend.graph.state import GraphResources
 from backend.mcp_server import mcp_app
 from backend.tools.calculate_max_fine import fine_tool
 from tests.backend.test_graph import FINE_ENTRIES, SETTINGS, FakeLLM, search_ai_act
@@ -27,10 +27,10 @@ class McpTest(unittest.TestCase):
 		(root / "runs" / "r").mkdir(parents=True)
 		(root / "runs" / "r" / "ingest.yaml").write_text("embedding: {}\n", encoding="utf-8")
 		self.llm = FakeLLM()
-		self.enterContext(patch("backend.config.EXPERIMENTS_DIR", root / "experiments"))
-		self.enterContext(patch("backend.config.RUNS_DIR", root / "runs"))
-		self.enterContext(patch("backend.stream.resources",
-			lambda config: Resources(llm=self.llm, tools=[search_ai_act, fine_tool(FINE_ENTRIES, SETTINGS)], settings=SETTINGS)))
+		self.enterContext(patch("shared.paths.EXPERIMENTS_DIR", root / "experiments"))
+		self.enterContext(patch("shared.paths.RUNS_DIR", root / "runs"))
+		self.enterContext(patch("backend.runtime.resources",
+			lambda config: GraphResources(llm=self.llm, tools=[search_ai_act, fine_tool(FINE_ENTRIES, SETTINGS)], settings=SETTINGS)))
 
 		server = uvicorn.Server(uvicorn.Config(mcp_app(), host="127.0.0.1", port=0, log_level="warning"))
 		thread = threading.Thread(target=server.run)
@@ -90,6 +90,8 @@ class McpTest(unittest.TestCase):
 		self.assertEqual([step["node"] for step in answer["steps"]], ["analyse", "research", "answer", "check"])
 		seconds = [step["seconds"] for step in answer["steps"]]
 		self.assertEqual(seconds, sorted(seconds))
+		self.assertEqual([timing["node"] for timing in answer["timings"]], ["analyse", "research", "answer", "check"])
+		self.assertTrue(all(timing["seconds"] is not None for timing in answer["timings"]))
 
 	def test_an_unknown_tool_is_an_error(self):
 		result = self.call("nincs", {})
@@ -97,7 +99,7 @@ class McpTest(unittest.TestCase):
 		self.assertEqual(result.content[0].text, "Nincs ilyen eszköz: nincs")  # type: ignore[union-attr]
 
 	def test_a_failed_run_is_an_error(self):
-		with patch("backend.stream.resources", side_effect=KeyError("run")):
+		with patch("backend.runtime.resources", side_effect=KeyError("run")):
 			result = self.call("ask", {"question": "Mik a tiltott gyakorlatok?"})
 		self.assertTrue(result.is_error)
 		self.assertEqual(result.content[0].text, "KeyError: 'run'")  # type: ignore[union-attr]

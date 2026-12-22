@@ -5,8 +5,9 @@ import chromadb
 from langchain_core.embeddings import Embeddings
 
 from backend.rag.nodes.assemble import by_article, within_cap, without_contained
-from backend.rag.state import Resources
+from backend.rag.state import RagResources
 from backend.rag.workflow import build_graph
+from backend.records import ChunkRecord, Hit
 from backend.tools.search_ai_act import search_tool
 from tests.backend.test_graph import SETTINGS
 
@@ -24,7 +25,7 @@ class KeywordEmbedding(Embeddings):
 		return [float(lower.count(word)) + 0.01 for word in VOCABULARY]
 
 
-def record(article: str, number: int, text: str, title: str = "Cím") -> dict:
+def record(article: str, number: int, text: str, title: str = "Cím") -> ChunkRecord:
 	return {
 		"id": f"X:{article}:{number}",
 		"path": {"act": "X", "act_title": "Minta rendelet", "divisions": ["I. FEJEZET"]},
@@ -35,8 +36,8 @@ def record(article: str, number: int, text: str, title: str = "Cím") -> dict:
 	}
 
 
-def hit(article: str, number: int, text: str, score: float) -> dict:
-	return {**record(article, number, text), "score": score}
+def hit(article: str, number: int, text: str, score: float) -> Hit:
+	return Hit(**record(article, number, text), score=score)
 
 
 def words(text: str) -> int:
@@ -94,7 +95,7 @@ class RagGraphTest(unittest.TestCase):
 			embeddings=embeddings.embed_documents([c["text"] for c in CHUNKS]),  # type: ignore[arg-type]
 			documents=[c["text"] for c in CHUNKS],
 		)
-		self.context = Resources(
+		self.context = RagResources(
 			client=self.client, collection=self.collection, chunks={c["id"]: c for c in CHUNKS},
 			embeddings=embeddings, count_tokens=words, top_k=3, token_cap=100,
 		)

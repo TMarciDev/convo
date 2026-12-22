@@ -2,7 +2,7 @@
 
 The source of truth for what we are building: the user and their problem, the expected behaviour, the architecture, what is out of scope, and the criteria for success.
 
-It describes the target, not the progress. It changes only when we agree to change the goal. Phase 1 (see `ROADMAP.md`) was agreed on 2026-12-20, apart from the items under "Open questions". Phases 2–4 are summarised at the end and are specified when they start.
+It describes the target, not the progress. It changes only when we agree to change the goal. It specifies phase 1 in full; phases 2–4 are summarised at the end.
 
 ## The user and the problem
 
@@ -49,8 +49,8 @@ It describes the target, not the progress. It changes only when we agree to chan
 | `phoenix` | 6006 | always | no (official image) |
 | `backend` | 8000, and 8001 for MCP | always | yes |
 | `frontend` | 8501 | always | yes |
-| `ingest` | none | on demand: `docker compose run --rm ingest <run>`, after `chroma` and `phoenix` are up (it stops with an error if Phoenix is down) | yes |
-| `eval` | none | on demand (phase 2) | yes |
+| `ingest` | none | on demand: `docker compose run --rm ingest <run>`, with `chroma` and `phoenix` up | yes |
+| `eval` | none | on demand: `docker compose run --rm eval load` | yes |
 
 ### Configuration: experiment files
 
@@ -121,7 +121,7 @@ data/runs/<run>/           # e.g. structural-512
 - **Each chunk carries its path:** the act (CELEX number and short title), its divisions (fejezet, szakasz), the article number and title, and the refs inside it.
 - **What gets embedded:** the short title, the divisions and the chunk text. The token limit applies to the chunk text alone, measured with the embedding model's tokenizer.
 - **Questions are per article,** labelled with the article they came from. Phase 2 measures retrieval at article level with them, and uses them as load test queries.
-- **Collections are named `<kind>-<variant>`**, for example `chunks-structural-512` and `questions-structural-512`. They may move to another database after phase 2.
+- **Collections are named `<kind>-<run>`**, for example `chunks-structural-512` and `questions-structural-512`.
 - **The same data never appears twice in one collection.**
 - **No overwriting:** the pipeline refuses to overwrite an existing run or collection, so each experiment needs a new run name.
 - **A collection records its embedding model,** and the backend embeds queries with it.
@@ -136,7 +136,7 @@ The architecture has room for tools on several topics. A **tool kind** is code: 
 - The kinds live in the shared `src/shared/toolbox_schema/` package, used by both `ingest` and `backend`. The backend wraps each kind in its own LangChain tool file in `src/backend/tools/`. It is mounted, not built into the images, so a changed kind needs no rebuild.
 - **A `fine_calculator` entry** is one per article: a list of tiers, each with an id, a description, its source paragraph, the fixed cap in EUR, the percentage of turnover, the rule (higher or lower) for large companies, SMEs and small mid-caps, the paragraphs that set the SME and small mid-cap rules, and a note. `validate` checks that every cited paragraph exists and that the cap and the percentage are in the source paragraph.
 - **A correction asks only for the entries:** the questions from the first answer stay, and the correction prompt gets the article, the entries that failed and the error.
-- **Phase 1 has one kind,** `fine_calculator`. Later kinds could be, for example, an applicability-date lookup (Article 113) or a definition lookup (Article 3).
+- **There is one kind,** `fine_calculator`.
 
 ### Storage
 
@@ -160,8 +160,8 @@ All state is in bind mounts under `data/`, so it can be inspected and survives `
     - `sources`: once research is done, the retrieved articles, merged across all searches: each with its best score and its chunks (id, refs, text).
     - `token`: the next piece of the answer's markdown, as the LLM writes it.
     - `retry`: the citation check rejected the draft; the client clears it, and the rewritten answer streams in.
-    - `answer`: the graph's whole output, with the final markdown (including the citation warning, if any), the route, the sub-questions, the research and the check.
-    - `error`: the run failed. It replaces `answer`, and the connection stays open.
+    - `answer`: the graph's whole output, with the final markdown (including the citation warning, if any), the route, the sub-questions, the research and the check, and `timings`: each node run with its start, its seconds and the seconds of its LLM and tool calls.
+    - `error`: the run failed. It replaces `answer`, and the connection stays open. It has the `timings` so far.
 - **Concurrency:** the LangGraph run is synchronous and is moved off the event loop with Starlette's `run_in_threadpool` (and `iterate_in_threadpool` for the stream), so several runs can go at once.
 - **Tracing:** Phoenix collects traces through OpenInference's LangChain instrumentation (`phoenix.otel.register(auto_instrument=True)`). This takes a few lines at startup, in both the backend and the ingest pipeline.
 
@@ -222,7 +222,7 @@ What the reviewed entries must say, as the AI Act states it (the calculator's te
 - **Large company:** the cap is the higher of the two amounts.
 - **SME or start-up, 99(6):** the lower of the two, in tiers (3)–(5).
 - **Small mid-cap, 99(6a):** the lower of the two, in tiers (4) and (5) only.
-- **SME or small mid-cap under Article 101:** the higher of the two amounts, with a note that the Article 99 relief does not cover Article 101. The calculator adds this note itself, for any tier without a size rule of its own, because the LLM sees one article at a time and cannot know about another article's relief.
+- **SME or small mid-cap under Article 101:** the higher of the two amounts, with a note that the Article 99 relief does not cover Article 101. The calculator adds this note to any tier without a size rule of its own.
 - **Article 100** (fines on EU institutions) is out of scope.
 
 ### RAG subgraph
@@ -266,7 +266,12 @@ experiments/
   ingest/structural-512-t.yaml  # one ingest config per run, and structural-512-mini-t.yaml
   serving/baseline.yaml       # one serving config; more only when ideas compete
 src/                          # the running code: one folder per service, each its own package
-  shared/                     # mounted into backend and ingest
+  shared/                     # mounted into backend, ingest and eval
+    paths.py                  # where the configs and the runs are
+    serving.py                # reads the active serving config
+    models.py                 # LLM, embedder and token counter from a config
+    chroma.py                 # the Chroma client
+    log.py, schema_texts.py   # the log format and progress; the config's schema descriptions
     toolbox_schema/
       kinds/                  # fine_calculator.py: schema and function, one file per kind
       load.py                 # reads toolbox.yaml, keeps the reviewed entries
@@ -274,19 +279,23 @@ src/                          # the running code: one folder per service, each i
     main.py                   # FastAPI: /health, /ws; starts the MCP server on its own port
     stream.py                 # one question's graph run as the messages /ws sends
     sources.py                # the retrieved articles, merged across searches
+    timings.py                # how long each node run took, and its LLM and tool calls
     mcp_server.py             # MCP server: search_ai_act, calculate_max_fine, ask
     config.py                 # reads the active serving config and its run
-    models.py                 # LLM and embedder from the config
+    runtime.py                # a question's LLM and tools, from the serving config
+    records.py                # the typed records: chunks, hits, tool calls, the citation check
     graph/
       state.py
+      prompts.py              # the history and article texts, and the structured-output call
       workflow.py             # wires the main graph
       nodes/                  # analyse.py, refuse.py, decompose.py, research.py, answer.py, check.py
     rag/
       state.py
       workflow.py             # wires the RAG subgraph
       nodes/                  # embed.py, search.py, assemble.py
-    tools/                    # search_ai_act.py, calculate_max_fine.py (from the reviewed fine_calculator entries)
+    tools/                    # search_ai_act.py, calculate_max_fine.py (from the reviewed fine_calculator entries), call.py
   frontend/                   # Dockerfile, requirements.txt, app.py, .streamlit/config.toml
+  eval/                       # the package `eval`: main.py (the commands), load.py (the load test), report.py (latency.md)
   ingest/                     # the package `ingest`, with its Dockerfile and requirements.txt
     main.py                   # the command: builds one run
     config.py                 # reads experiments/ingest/<run>.yaml
@@ -309,13 +318,11 @@ data/                         # bind-mounted, see "Storage"
 research/                     # one-off analyses, using the code in src/
 ```
 
-The README holds only the commands to run the app for now.
 
 ## Out of scope for phase 1
 
 - **Other sources:** the recitals, the amending act 2026/1744 and Hungarian national law.
-- **Suggested questions:** suggesting follow-up questions from a questions collection (planned for later).
-- **Conversation:** follow-up questions that rely on earlier turns.
+- **Suggested questions:** suggesting follow-up questions from a questions collection (phase 3).
 - **Fines:** estimating the actual fine, and Article 100.
 - **Retrieval improvements:** BM25, reranking, query rewriting and the exact-reference lookup.
 - **Production features:** authentication, multiple users and production hardening.
@@ -333,27 +340,23 @@ The README holds only the commands to run the app for now.
    - `http://localhost:8000/health` returns 200 OK;
    - an MCP client lists the three tools and calls each one;
    - a run shows up as a trace in Phoenix.
-4. With the real models, these demo questions get a correct, cited answer in the frontend, and the UI shows the steps:
-   - Exact reference: "Mit mond az 5. cikk (1) bekezdés a) pontja?" (the search does not find a point by its number, so this one waits for the exact-reference lookup of phase 3; see `EXPERIMENTS.md`, 2026-12-21)
+4. With the real models, these four demo questions get a correct, cited answer in the frontend, and the UI shows the steps:
    - Everyday wording: "Használhatok arcfelismerést a munkahelyi beléptetéshez?"
    - Several articles: "Milyen kötelezettségei vannak egy nagy kockázatú MI-rendszer alkalmazójának, és mikortól?"
    - Fine: "Mekkora a maximális bírság egy 2 milliárd eurós árbevételű cégnek tiltott gyakorlatért, és mennyi, ha kkv?"
    - Out of scope: "Mennyi a társasági adó Magyarországon?"
 5. Changing the LLM model in the active serving config takes effect on the next question, without a restart.
 
-## Open questions
-
-None at the moment.
-
 ## Later phases
 
-- **Phase 2:** an on-demand `eval` service:
+- **Phase 2:** the on-demand `eval` service:
+  - a load test: the questions of `data/eval/qa-*.jsonl` (115 collected with reference answers, 3 fine questions, and the 7 new ones of the mini set), all sent at once through MCP `ask`, with the latency per node from the backend's timings; all of them on the cloud model, and a sample on local `gemma4:e4b`; `--dataset` runs only the named sets;
+  - a functional evaluation on a mini set of 21 Hungarian questions (`data/eval/functional/labels.jsonl`): the nodes measured against the labels (scope, fine, retrieved articles, citation check) and each answer scored by a gemma4 judge (`experiments/eval/judge.yaml`) as correct, partly correct, wrong or correctly declined, in `research/functional-eval.ipynb`;
   - context relevance on the generated questions, at article level (recall at 1, 5 and 10, MRR, context tokens);
-  - 10–20 harder questions scored by an LLM judge, including fine questions with a known correct tier;
-  - a load test of 50–200 queries through MCP, reporting latency per node: all of them on the cloud model and a smaller sample on local `gemma4:e4b`;
   - the main bottleneck, and 1–2 concrete optimizations;
-  - the full README.
+  - the README sections the assignment asks for.
 - **Phase 3:**
-  - retrieval improvements from `RESEARCH.md`, each kept only if the phase 2 benchmark shows it helps; the exact-reference lookup is among them, and it makes the exact-reference demo question of phase 1 pass;
+  - retrieval improvements from `RESEARCH.md`, each kept only if the phase 2 benchmark shows it helps;
+  - the exact-reference lookup, so that "Mit mond az 5. cikk (1) bekezdés a) pontja?" gets a correct, cited answer (the search alone does not find a point by its number);
   - suggested questions from a questions collection.
 - **Phase 4:** more sources: the amending act (EU) 2026/1744 (its change points and recitals) and the recitals of the original act (EU) 2024/1689.

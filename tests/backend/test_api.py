@@ -12,8 +12,9 @@ from fastapi.testclient import TestClient
 from langchain_core.runnables import RunnableLambda
 from starlette.testclient import WebSocketTestSession
 
-from backend.graph.state import Resources
+from backend.graph.state import GraphResources
 from backend.main import app
+from backend.records import ResearchRecord
 from backend.sources import merge_sources
 from backend.tools.calculate_max_fine import fine_tool
 from tests.backend.test_graph import FINE_ENTRIES, SETTINGS, FakeLLM, search_ai_act
@@ -62,13 +63,13 @@ class ApiTest(unittest.TestCase):
 		self.llm: FakeLLM = FakeLLM()
 		self.models: list[str] = []  # the LLM model of each question's serving config
 
-		def resources(config) -> Resources:
+		def resources(config) -> GraphResources:
 			self.models.append(config.settings["llm"]["model"])
-			return Resources(llm=self.llm, tools=[search_ai_act, fine_tool(FINE_ENTRIES, SETTINGS)], settings=SETTINGS)
+			return GraphResources(llm=self.llm, tools=[search_ai_act, fine_tool(FINE_ENTRIES, SETTINGS)], settings=SETTINGS)
 
-		self.enterContext(patch("backend.config.EXPERIMENTS_DIR", root / "experiments"))
-		self.enterContext(patch("backend.config.RUNS_DIR", root / "runs"))
-		self.enterContext(patch("backend.stream.resources", resources))
+		self.enterContext(patch("shared.paths.EXPERIMENTS_DIR", root / "experiments"))
+		self.enterContext(patch("shared.paths.RUNS_DIR", root / "runs"))
+		self.enterContext(patch("backend.runtime.resources", resources))
 		self.enterContext(patch("backend.main.register"))  # no Phoenix
 		self.enterContext(patch("backend.main.MCP_PORT", 0))  # any free port, so a running backend does not get in the way
 		self.client = self.enterContext(TestClient(app))  # one event loop for all websockets, as in the server
@@ -152,11 +153,11 @@ class ApiTest(unittest.TestCase):
 			[error] = ask(websocket, "Mik a tiltott gyakorlatok?")
 			self.set_model("model-a")
 			answer = ask(websocket, "Mik a tiltott gyakorlatok?")[-1]
-		self.assertEqual(error, {"type": "error", "error": "KeyError: 'run'"})
+		self.assertEqual(error, {"type": "error", "error": "KeyError: 'run'", "timings": []})  # no node had started
 		self.assertEqual(answer["type"], "answer")
 
 
-def search(*articles: tuple[str, float, list[int]]) -> dict:
+def search(*articles: tuple[str, float, list[int]]) -> ResearchRecord:
 	"""A research record with one search call that found these articles: number, score, chunk numbers."""
 	found = [{"article": article, "article_title": "Cím", "score": score,
 		"chunks": [{"id": f"x:{article}:{n}", "text": f"{article}/{n}"} for n in chunks]} for article, score, chunks in articles]
@@ -165,7 +166,7 @@ def search(*articles: tuple[str, float, list[int]]) -> dict:
 
 class SourcesTest(unittest.TestCase):
 	def test_articles_are_merged_across_searches_with_their_best_score_and_all_chunks(self):
-		calculator = {"question": "q", "calls": [{"tool": "calculate_max_fine", "args": {}, "content": "", "artifact": None}]}
+		calculator: ResearchRecord = {"question": "q", "calls": [{"tool": "calculate_max_fine", "args": {}, "content": "", "artifact": None}]}
 		sources = merge_sources([search(("5", 0.6, [2]), ("26", 0.7, [0])), search(("5", 0.9, [0, 2])), calculator])
 		self.assertEqual([(s["article"], s["score"]) for s in sources], [("5", 0.9), ("26", 0.7)])
 		self.assertEqual([chunk["id"] for chunk in sources[0]["chunks"]], ["x:5:0", "x:5:2"])

@@ -8,6 +8,7 @@ from typing import Annotated, TypedDict
 from chromadb.api import ClientAPI
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
+
 from ingest.chunking import ActTitle, Article
 from shared.log import Progress
 from shared.toolbox_schema.kinds.base import ToolKind
@@ -68,7 +69,7 @@ class ArticleState(TypedDict):
 	article: Article
 
 
-class AnalyseState(TypedDict):
+class AnalysisInput(TypedDict):
 	"""What one article's analysis gets."""
 
 	celex: str
@@ -77,7 +78,7 @@ class AnalyseState(TypedDict):
 	article: Article
 
 
-class AnalysisState(AnalyseState):
+class AnalysisState(AnalysisInput):
 	"""One article's analysis subgraph: analyse, then validate, and back to analyse with the error on a mismatch."""
 
 	questions: list[dict]

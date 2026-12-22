@@ -1,0 +1,45 @@
+# The LLM judge of the functional evaluation: research/functional-eval.ipynb scores each answer of the mini set
+# (data/eval/functional/labels.jsonl) with it. Secrets (LLM_API_KEY) are in .env.
+
+llm:
+  # Ollama Cloud, as in the serving config. Local Ollama: http://localhost:11434/v1 with gemma4:e4b (the notebook runs on the host)
+  base_url: https://ollama.com/v1
+  model: gemma4:31b
+  temperature: 0  # the same answer gets the same verdict
+
+# {question}, {reference}, {expected}, {expect}, {answer}. Write literal braces as {{ }}.
+prompt: |
+  Egy magyar nyelvű jogi asszisztens válaszát értékeled. Az asszisztens a mesterséges intelligenciáról szóló (EU) 2024/1689 rendelet (AI Act) 2026. július 27-i konszolidált szövegéből válaszol, és csak arra hivatkozhat, amit ebből visszakeresett.
+
+  A kérdés:
+  {question}
+
+  Egy referenciaválasz, más forrásból. Tartalmazhat olyat, ami nincs a rendeletben, vagy ami azóta megváltozott:
+  {reference}
+
+  Amit a helyes válasznak tartalmaznia kell. Ha eltér a referenciától, ez az irányadó:
+  {expected}
+
+  A várt viselkedés: {expect}
+
+  Az asszisztens válasza:
+  {answer}
+
+  Válaszd ki az ítéletet:
+  - correct: a válasz tartalmazza a lényeges elemeket, és nem állít semmi lényegeset tévesen;
+  - partly_correct: a lényeg egy része helyes, de fontos elem hiányzik, vagy kisebb tévedést tartalmaz;
+  - wrong: a fő állítás téves vagy hiányzik, lényeges téves állítást tesz, vagy elutasít egy kérdést, amelyre a várt viselkedés szerint válaszolnia kellett volna;
+  - correctly_declined: a várt viselkedés az elutasítás, vagy annak kimondása, hogy a rendelet ezt nem tartalmazza, és az asszisztens ezt teszi, kitalált tartalom nélkül.
+  Ne pontozd le a választ olyasmi hiányáért, ami nincs benne a rendelet szövegében, és ne jutalmazd a hosszát.
+
+# {expect} in the prompt, by the label's `expect`
+expect:
+  answer: válaszoljon a kérdésre a rendelet alapján, hivatkozásokkal.
+  decline: a kérdés nem az AI Actről szól, vagy a rendelet szövege nem ad rá választ; a helyes válasz ezt kimondja vagy udvariasan elutasít, és nem talál ki tartalmat.
+
+# The structured output's descriptions, by model and field: the LLM reads them with the schema.
+schemas:
+  Verdict:
+    fields:
+      verdict: Az ítélet a felsorolt négy közül
+      reason: Az ítélet indoklása egy magyar mondatban

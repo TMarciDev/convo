@@ -18,7 +18,8 @@ DATA_DIR = Path("data/sources")  # relative to the repository root, or /app in t
 SPARQL_URL = "https://publications.europa.eu/webapi/rdf/sparql?"
 
 
-def resolve_celex(celex):
+def resolve_celex(celex: str) -> str:
+	"""The act's CELLAR document URL, from the publications office's SPARQL endpoint."""
 	query = (
 		"SELECT DISTINCT ?work WHERE { ?work "
 		"<http://publications.europa.eu/ontology/cdm#work_id_document> "
@@ -37,23 +38,23 @@ def resolve_celex(celex):
 	return work.replace("http://", "https://", 1)
 
 
-def celex_number(value):
+def celex_number(value: str) -> str:
 	if not re.fullmatch(r"[A-Za-z0-9()\-]+", value):
 		raise argparse.ArgumentTypeError("invalid CELEX number: " + value)
 	return value.upper()
 
 
-def language_code(value):
+def language_code(value: str) -> str:
 	if not re.fullmatch(r"[A-Za-z]{2}", value):
 		raise argparse.ArgumentTypeError("language must be a two-letter code: " + value)
 	return value.upper()
 
 
-def source_path(celex, language):
+def source_path(celex: str, language: str) -> Path:
 	return DATA_DIR / f"{celex}_{language}.html"
 
 
-def fetch(celex, language):
+def fetch(celex: str, language: str) -> Path:
 	"""Return the act's file in DATA_DIR, downloading it first if it is not there.
 
 	Raises OSError or ValueError if it cannot be downloaded.
@@ -67,7 +68,7 @@ def fetch(celex, language):
 	return destination
 
 
-def download(url, language, destination):
+def download(url: str, language: str, destination: Path) -> None:
 	logger.info("Downloading %s (%s)", url, language)
 	request = Request(url, headers={
 		"User-Agent": "EUR-Lex downloader/1.0",
@@ -87,7 +88,7 @@ def download(url, language, destination):
 	logger.info("Downloaded %s -> %s (%d bytes)", url, destination, len(content))
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> int:
 	parser = argparse.ArgumentParser(description=__doc__)
 	parser.add_argument("celex", nargs="+", type=celex_number, help="one or more CELEX numbers")
 	parser.add_argument(

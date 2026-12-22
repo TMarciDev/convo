@@ -1,35 +1,21 @@
 """One question's run of the main graph, as the messages the client gets."""
 
 import logging
-import os
 import time
 from collections.abc import Iterator
-from functools import cache
 from typing import cast
 
-import chromadb
-from chromadb.api import ClientAPI
-
-from backend.config import ServingConfig, load_config
-from backend.graph.state import GraphInput, Resources
-from backend.graph.workflow import build_graph, resources as graph_resources
+from backend import runtime
+from backend.config import load_config
+from backend.graph.state import GraphInput
+from backend.graph.workflow import build_graph
 from backend.history import Message, recent
 from backend.sources import merge_sources
+from backend.timings import NodeTimer
 from shared.log import Progress
 
 GRAPH = build_graph()
 logger = logging.getLogger(__name__)
-
-
-@cache
-def chroma() -> ClientAPI:
-	logger.info("Connecting to Chroma at %s:%s", os.environ["CHROMA_HOST"], os.environ["CHROMA_PORT"])
-	return chromadb.HttpClient(host=os.environ["CHROMA_HOST"], port=int(os.environ["CHROMA_PORT"]))
-
-
-def resources(config: ServingConfig) -> Resources:
-	"""The tools and the LLM the serving config names. Tests replace this with fakes."""
-	return graph_resources(config, chroma())
 
 
 def events(question: str, history: list[Message] | None = None, session: str | None = None) -> Iterator[dict]:
@@ -39,14 +25,16 @@ def events(question: str, history: list[Message] | None = None, session: str | N
 	- `sources`: once research is done, the retrieved articles;
 	- `token`: the answer's markdown as the LLM writes it;
 	- `retry`: the citation check rejected the draft, so the client clears it and a new one streams;
-	- `answer`: the whole output, with the final markdown (and the warning, if the check still failed);
-	- or `error` instead of `answer`, if the run fails.
+	- `answer`: the whole output, with the final markdown (and the warning, if the check still failed), and `timings`:
+	  each node run with its start, its seconds and the seconds of its LLM and tool calls (see backend.timings);
+	- or `error` instead of `answer`, if the run fails, with the `timings` so far.
 	`session` groups the run's traces in Phoenix (the instrumentor reads `session_id` from the run's metadata).
 	Blocking: the API runs it in the thread pool."""
 	began = time.perf_counter()
+	timer = NodeTimer()
 	try:
 		config = load_config()  # read again for every question
-		context = resources(config)
+		context = runtime.resources(config)
 		graph_input = GraphInput(question=question, history=recent(history or [], config.settings["history"]))
 		logger.info("Run started with the serving config %s (run %s), %d history messages, tools: %s",
 			config.name, config.run, len(graph_input.get("history", [])), ", ".join(tool.name for tool in context.tools))
@@ -55,7 +43,7 @@ def events(question: str, history: list[Message] | None = None, session: str | N
 		research = Progress(__name__, "Research")
 		step = 0
 		for mode, chunk in GRAPH.stream(
-			graph_input, {"metadata": metadata}, context=context, stream_mode=["updates", "messages", "values"]
+			graph_input, {"metadata": metadata, "callbacks": [timer]}, context=context, stream_mode=["updates", "messages", "values"]
 		):
 			if mode == "messages":  # (message chunk, metadata) from every LLM call; only the reply's are sent
 				message, metadata = cast(tuple, chunk)
@@ -79,7 +67,7 @@ def events(question: str, history: list[Message] | None = None, session: str | N
 				result = values
 		logger.info("Run finished in %.1fs after %d steps: route %s, answer of %d characters", time.perf_counter() - began, step,
 			result.get("route"), len(result.get("answer", "")))
-		yield {"type": "answer", **result}
+		yield {"type": "answer", **result, "timings": timer.records()}
 	except Exception as error:
 		logger.exception("The run failed after %.1fs: %s", time.perf_counter() - began, question)
-		yield {"type": "error", "error": f"{type(error).__name__}: {error}"}
+		yield {"type": "error", "error": f"{type(error).__name__}: {error}", "timings": timer.records()}

@@ -5,6 +5,7 @@ from ingest.graph.state import IngestState
 
 logger = logging.getLogger(__name__)
 
+
 def fetch(state: IngestState) -> dict:
 	"""Find the act in data/sources/, or download it. A failed download stops the run."""
 	chunking = state["settings"]["chunking"]

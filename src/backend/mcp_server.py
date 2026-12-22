@@ -11,16 +11,15 @@ from typing import Any
 
 import anyio
 from fastapi.encoders import jsonable_encoder
-from langchain_core.messages import ToolMessage
-from langchain_core.tools import BaseTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from mcp.server.lowlevel import Server
 from mcp.types import CallToolRequestParams, CallToolResult, ListToolsResult, PaginatedRequestParams, TextContent, Tool
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
-from backend import stream
-from backend.config import ServingConfig, load_config
+from backend import runtime, stream
+from backend.config import load_config
 from backend.tools.arguments import arguments
+from backend.tools.call import call_tool
 
 MCP_SESSION = "mcp"  # every ask call, in one Phoenix session: ask has no history
 logger = logging.getLogger(__name__)
@@ -30,12 +29,7 @@ def result(text: str, structured: Any = None, error: bool = False) -> CallToolRe
 	return CallToolResult(content=[TextContent(type="text", text=text)], structured_content=jsonable_encoder(structured), is_error=error)
 
 
-def graph_tools(config: ServingConfig) -> dict[str, BaseTool]:
-	"""The tools the research node has under this serving config."""
-	return {tool.name: tool for tool in stream.resources(config).tools}
-
-
-def ask_inputs(settings: dict):
+def ask_inputs(settings: dict) -> type[BaseModel]:
 	return arguments("AskInputs", {"question": (str, ...)}, settings["tools"]["ask"])
 
 
@@ -43,7 +37,7 @@ def list_tools() -> list[Tool]:
 	"""The graph's tools as the LLM sees them, and ask."""
 	config = load_config()
 	tools = []
-	for tool in graph_tools(config).values():
+	for tool in runtime.resources(config).tools:
 		function = convert_to_openai_tool(tool)["function"]
 		tools.append(Tool(name=function["name"], description=function.get("description"), input_schema=function["parameters"]))
 	ask = config.settings["tools"]["ask"]
@@ -63,19 +57,16 @@ def run_tool(name: str, args: dict) -> CallToolResult:
 		except ValidationError as error:
 			logger.warning("MCP: invalid input for ask: %s", error)
 			return result(settings["templates"]["invalid_input"].format(error=error), error=True)
-	tools = graph_tools(config)
-	if name not in tools:
-		logger.warning("MCP: unknown tool %s", name)
-		return result(settings["templates"]["unknown_tool"].format(tool=name), error=True)
-	message = tools[name].invoke({"type": "tool_call", "name": name, "args": args, "id": "mcp"})
-	assert isinstance(message, ToolMessage)
-	logger.info("MCP: %s returned %d characters%s", name, len(str(message.content)), "" if message.artifact is not None else ", as an error")
-	return result(str(message.content), message.artifact, error=message.artifact is None)
+	call = call_tool(runtime.resources(config).tools, name, args, "mcp", settings["templates"])
+	text, error = str(call["content"]), call["artifact"] is None
+	logger.info("MCP: %s returned %d characters%s", name, len(text), ", as an error" if error else "")
+	return result(text, call["artifact"], error=error)
 
 
 def ask(question: str) -> CallToolResult:
 	"""Runs the graph as /ws does. The text is the answer; the structured content is the graph's output, the sources,
-	and the steps, each node with its output and the seconds since the start."""
+	the steps, each node with its output and the seconds since the start, and the timings of each node run (see
+	backend.timings). A failed run is an error with the steps and the timings so far."""
 	start = time.perf_counter()
 	steps: list[dict] = []
 	sources: list[dict] = []
@@ -86,7 +77,7 @@ def ask(question: str) -> CallToolResult:
 			sources = event["sources"]
 		elif event["type"] == "error":
 			logger.warning("MCP: ask failed after %.1fs: %s", time.perf_counter() - start, event["error"])
-			return result(event["error"], {"error": event["error"], "steps": steps}, error=True)
+			return result(event["error"], {"error": event["error"], "steps": steps, "timings": event["timings"]}, error=True)
 		elif event["type"] == "answer":
 			logger.info("MCP: ask answered in %.1fs", time.perf_counter() - start)
 			answer = {key: value for key, value in event.items() if key != "type"}

@@ -1,0 +1,13 @@
+{
+  "name": "20261222-013914-baseline-gemma4-31b-qa-e",
+  "serving": "baseline",
+  "run": "structural-512-t",
+  "model": "gemma4:31b",
+  "base_url": "https://ollama.com/v1",
+  "questions": 7,
+  "sample": null,
+  "datasets": [
+    "qa-e"
+  ],
+  "wall_seconds": 10.696
+}

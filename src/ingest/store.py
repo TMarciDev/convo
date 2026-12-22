@@ -6,13 +6,14 @@ from collections.abc import Callable
 from pathlib import Path
 
 import yaml
+from chromadb.api import ClientAPI
 from langchain_chroma import Chroma
 from langchain_core.embeddings import Embeddings
 
 from ingest.chunking import ActTitle, Article, chunk_article
+from shared import paths
 from shared.log import Progress
 
-RUNS_DIR = Path("data/runs")  # relative to the repository root, or /app in the container
 BATCH = 100  # texts per add_texts call, so that the embedding logs its progress
 logger = logging.getLogger(__name__)
 
@@ -41,11 +42,12 @@ def embedded_text(record: dict) -> str:
 	return "\n".join([path["act_title"], *path["divisions"], record["text"]])
 
 
-def ensure_new(client, run: str, collections: list[str]) -> None:
+def ensure_new(client: ClientAPI, run: str, collections: list[str]) -> None:
 	"""Refuse to overwrite an existing run archive or collection."""
 	logger.info("Checking that the run %s is new", run)
-	if (RUNS_DIR / run).exists():
-		raise FileExistsError(f"the run archive {RUNS_DIR / run} already exists; choose a new run name")
+	folder = paths.RUNS_DIR / run
+	if folder.exists():
+		raise FileExistsError(f"the run archive {folder} already exists; choose a new run name")
 	existing = {collection.name for collection in client.list_collections()}
 	for collection in collections:
 		if collection in existing:
@@ -53,7 +55,7 @@ def ensure_new(client, run: str, collections: list[str]) -> None:
 
 
 def write_collection(
-	client, name: str, embeddings: Embeddings, metadata: dict, *, ids: list[str], texts: list[str], metadatas: list[dict]
+	client: ClientAPI, name: str, embeddings: Embeddings, metadata: dict, *, ids: list[str], texts: list[str], metadatas: list[dict]
 ) -> None:
 	"""Embed the texts into a new collection. A failed run leaves no collection behind."""
 	store = Chroma(
@@ -96,7 +98,8 @@ def write_archive(
 	run: str, config_text: str, celex: str, title: ActTitle, chunks: list[dict], questions: list[dict],
 	tool_entries: list[dict],
 ) -> Path:
-	folder = RUNS_DIR / run
+	"""Write data/runs/<run>/: the ingest config as written, the act's titles, the chunks, the questions and the toolbox."""
+	folder = paths.RUNS_DIR / run
 	logger.info("Writing the run archive %s", folder)
 	folder.mkdir(parents=True)
 	(folder / "ingest.yaml").write_text(config_text, encoding="utf-8")

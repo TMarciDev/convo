@@ -2,7 +2,7 @@
 
 What the literature says about building RAG over legislation, and the design we take from it. It supports the retrieval decisions in `DECISIONS.md`. The experiments that test it go in `EXPERIMENTS.md`.
 
-Researched on 2026-12-20. Papers marked **(read)** were checked against the full text in `docs/papers/`. The others were checked only from their abstract or search snippets.
+Researched on 2026-12-20. Papers marked **(read)** were checked against the full text in `docs/papers/`, the others from their abstract.
 
 ## The recommended design
 
@@ -19,16 +19,15 @@ In short:
    | File | Role |
    |---|---|
    | `02024R1689-20260727_HU.html` (consolidated) | The only index of rules. Tag each chunk with the consolidation date. |
-   | `32024R1689_HU.html` (original) | Recitals only, in a separate index marked as non-binding. Its articles are not indexed. |
-   | `32026R1744_HU.html` (amending act) | Answers "what changed?" through a tool, not through the rules index. |
+   | `32024R1689_HU.html` (original) | Recitals only, never its articles (phase 4). |
+   | `32026R1744_HU.html` (amending act) | What changed, shown with the article it changes (phase 4, see `DECISIONS.md`). |
 
    - The consolidated text contains no recitals: it only refers to the Official Journal version for them. The original and amending acts do contain them.
    - Keeping recitals out of the rules index avoids a failure StrucChunk found on the GDPR: recitals that cite an article outranked the article itself.
-2. **Chunks follow the legal structure** (already in `src/chunking.py`).
+2. **Chunks follow the legal structure** (`src/ingest/chunking.py`).
    - The embedded text starts with a breadcrumb (chapter > section > article number and title), then the lead-in, then the unit.
    - The breadcrumb goes into the embedded text, not only into metadata.
-3. **Small units are searched, whole articles are returned.** Index at point level, or at the smallest unit the splitter produces, and give the LLM the article that contains each hit.
-   - This is a candidate in the chunking test, not yet a decision.
+3. **Small units are searched, whole articles are returned.** Index at point level, or at the smallest unit the splitter produces, and give the LLM the article that contains each hit (test D).
    - It matters most for long list-like articles such as Article 3. In a flat index, one specific item in a long list gets lost (Lima, Article 5 of the Brazilian Constitution).
 4. **Definitions are a lookup table.** Article 3 is one long list of defined terms. Store it as term → definition so the agent can look a term up directly.
 
@@ -128,7 +127,7 @@ In short:
   - Light stemmers that handle noun inflection did as well as heavier ones.
   - Splitting compound words helped further.
   - Sources: [Tordai and de Rijke](https://irlab.science.uva.nl/wp-content/papercite-data/pdf/tordai-hungarian-wn-2005.pdf), [Savoy](https://libra.unine.ch/bitstreams/1cc2576e-f30d-4b5b-9fb7-27125bd95246/download).
-- **Implementation:** `bm25s`, the library StrucChunk used, accepts a PyStemmer stemmer, and PyStemmer includes Snowball Hungarian ([bm25s](https://github.com/xhluca/bm25s)). Neither is installed yet, and the Hungarian output is unchecked.
+- **Implementation:** `bm25s`, the library StrucChunk used, accepts a PyStemmer stemmer, and PyStemmer includes Snowball Hungarian ([bm25s](https://github.com/xhluca/bm25s)). Phase 3 installs them and checks the Hungarian output.
 - Stemming can merge legal terms that should stay distinct. Test it against no stemming.
 
 ### Embedding model choice
@@ -160,7 +159,7 @@ In short:
 ### Recitals
 
 - Recitals explain the intent behind articles but are not binding.
-- Work on linking them to articles: [Nanda et al.](https://cris.maastrichtuniversity.nl/en/publications/multilingual-legal-information-retrieval-system-for-mapping-recit/). GDPR article retrieval enriched with recitals was also published, but this note doesn't link it.
+- Work on linking them to articles: [Nanda et al.](https://cris.maastrichtuniversity.nl/en/publications/multilingual-legal-information-retrieval-system-for-mapping-recit/).
 - StrucChunk's GDPR results show the cost of mixing recitals with articles in one index.
 
 ### Questions in everyday language and routing
@@ -185,7 +184,7 @@ In short:
 
 ### Narrowing the candidates
 
-- **Retrieve–Revise–Refine** ([IP&M](https://www.alphagalileo.org/Item-Display/ItemId/252633)): small models retrieve broadly, then an LLM keeps the set of articles that actually support the answer. F2 of 0.81–0.85 on the COLIEE statute task. Not downloaded.
+- **Retrieve–Revise–Refine** ([IP&M](https://www.alphagalileo.org/Item-Display/ItemId/252633)): small models retrieve broadly, then an LLM keeps the set of articles that actually support the answer. F2 of 0.81–0.85 on the COLIEE statute task.
 
 ### Rerankers
 
@@ -233,10 +232,3 @@ Use about 20 Hungarian questions, labelled at point level and scored at both poi
 | When the Correct Law Still Fails | Yes | Version handling, testing generation |
 | Unlocking Legal Knowledge (Lima) | Yes | Multi-level indexing, selection rule |
 | HyPA-RAG | Yes | Routing by question type, question types |
-
-## Open questions
-
-- How should units with no smaller legal division (11 of them at 256 tokens) be handled: split by sentence, or left over the limit?
-- Does BM25 help on the AI Act, as on French statutes, or hurt, as on the GDPR? Does Hungarian stemming change the answer?
-- Does Qwen3-Embedding 0.6B match BGE-M3 on these questions?
-- Do the cross-reference and amendment questions need tools, or does retrieval already cover them?

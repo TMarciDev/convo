@@ -15,15 +15,16 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import RunnableLambda
 from pydantic import BaseModel, Field
 
-from ingest import config, download, store
+from ingest import config, download
 from ingest.chunking import ActTitle, load_articles
 from ingest.graph.nodes.analyse import question_count
 from ingest.graph.nodes.validate import mismatches, numbers_in, paragraph_label
 from ingest.graph.state import Resources
 from ingest.graph.workflow import build_graph
 from ingest.store import chunk_records, embedded_text, ensure_new, write_archive, write_collection
-from tests.ingest.test_chunking import SAMPLE, load_sample
+from shared import paths
 from shared.toolbox_schema.kinds.base import ToolKind
+from tests.ingest.test_chunking import SAMPLE, load_sample
 
 CONFIG = """\
 embedding:
@@ -143,7 +144,7 @@ class RunTest(unittest.TestCase):
 		assert metadatas is not None
 		self.assertEqual(metadatas[0]["refs"], "(1) a)")
 
-		with mock.patch.object(store, "RUNS_DIR", self.folder):
+		with mock.patch.object(paths, "RUNS_DIR", self.folder):
 			with self.assertRaises(FileExistsError):
 				ensure_new(client, "test", ["questions-test", "chunks-test"])
 			questions = [{"id": "X:4a:q1", "article": "4a", "kind": "formal", "question": "Mi tilos?"}]
@@ -187,7 +188,7 @@ class GraphTest(unittest.TestCase):
 
 	def build(self, run: str, config: str, kinds=None, llm=None) -> dict:
 		with mock.patch.object(download, "DATA_DIR", self.folder), \
-				mock.patch.object(store, "RUNS_DIR", self.folder / "runs"):
+				mock.patch.object(paths, "RUNS_DIR", self.folder / "runs"):
 			return build_graph().invoke(
 				{"run": run, "settings": yaml.safe_load(config), "config_text": config},
 				context=resources(self.client, kinds, llm),

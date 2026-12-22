@@ -13,7 +13,7 @@ from ingest.graph.nodes.embed import embed
 from ingest.graph.nodes.fetch import fetch
 from ingest.graph.nodes.parse import parse
 from ingest.graph.nodes.validate import route, validate
-from ingest.graph.state import AnalyseState, AnalysisOutput, AnalysisState, IngestInput, IngestState, Resources
+from ingest.graph.state import AnalysisInput, AnalysisOutput, AnalysisState, IngestInput, IngestState, Resources
 
 
 def send_articles(state: IngestState) -> list[Send]:
@@ -33,7 +33,7 @@ def send_articles(state: IngestState) -> list[Send]:
 
 
 def build_analysis():
-	graph = StateGraph(AnalysisState, context_schema=Resources, input_schema=AnalyseState, output_schema=AnalysisOutput)
+	graph = StateGraph(AnalysisState, context_schema=Resources, input_schema=AnalysisInput, output_schema=AnalysisOutput)
 	graph.add_node("analyse", analyse)
 	graph.add_node("validate", validate)
 	graph.add_edge(START, "analyse")

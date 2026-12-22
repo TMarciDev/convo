@@ -64,3 +64,16 @@ services:
     depends_on: [backend]
     environment:
       BACKEND_WS: ws://backend:8000/ws
+
+  # On demand, with the backend up: docker compose run --rm eval load [--sample N]
+  eval:
+    build: ./src/eval
+    profiles: [on-demand]
+    depends_on: [backend]
+    environment:
+      MCP_URL: http://backend:8001/mcp
+    volumes:
+      - ./data:/app/data
+      - ./experiments:/app/experiments  # read for the record of the run: the active serving config and its model
+      - ./src/shared:/app/shared  # the logging setup
+      - ./tests:/app/tests

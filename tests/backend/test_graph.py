@@ -14,7 +14,7 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import BaseModel, Field
 
 from backend.graph.nodes.check import cited_articles
-from backend.graph.state import GraphInput, Resources
+from backend.graph.state import GraphInput, GraphResources
 from backend.graph.workflow import build_graph
 from backend.history import Message, format_history, recent
 from backend.tools.calculate_max_fine import fine_tool
@@ -91,7 +91,7 @@ class FakeLLM(BaseChatModel):
 
 
 def run(question: str, llm: FakeLLM, history: list[Message] | None = None) -> dict:
-	context = Resources(llm=llm, tools=[search_ai_act, fine_tool(FINE_ENTRIES, SETTINGS)], settings=SETTINGS)
+	context = GraphResources(llm=llm, tools=[search_ai_act, fine_tool(FINE_ENTRIES, SETTINGS)], settings=SETTINGS)
 	graph_input = GraphInput(question=question) if history is None else GraphInput(question=question, history=history)
 	return build_graph().invoke(graph_input, context=context)
 

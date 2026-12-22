@@ -11,6 +11,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager, contextmanager
 
+import anyio.to_thread
 import uvicorn
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -26,6 +27,7 @@ from shared.log import setup_logging
 setup_logging()
 logger = logging.getLogger(__name__)
 MCP_PORT = 8001
+RUNS_AT_ONCE = 50  # the thread pool that runs /ws and MCP questions; anyio's default is 40
 
 
 class SecondServer(uvicorn.Server):
@@ -38,6 +40,8 @@ class SecondServer(uvicorn.Server):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+	anyio.to_thread.current_default_thread_limiter().total_tokens = RUNS_AT_ONCE  # set inside the event loop
+	logger.info("Running at most %d questions at once", RUNS_AT_ONCE)
 	logger.info("Tracing to Phoenix at %s", os.environ["PHOENIX_COLLECTOR_ENDPOINT"])
 	register(project_name="backend", endpoint=os.environ["PHOENIX_COLLECTOR_ENDPOINT"], auto_instrument=True)
 	logger.info("Starting the MCP server on port %d", MCP_PORT)
