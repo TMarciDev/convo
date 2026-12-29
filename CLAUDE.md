@@ -8,6 +8,7 @@ Read these when the task needs them, not by default.
 
 - `docs/SPEC.md`: what we are building and how we know it is right.
 - `docs/ROADMAP.md`: the remaining tasks, in order.
+- `docs/ROADMAP-DATABRICKS.md`: the second roadmap, moving to AWS with Bedrock and Databricks. Its task numbers are its own; tasks of the first are named "main 2.3".
 - `docs/DECISIONS.md`: why things are the way they are.
 - `docs/EXPERIMENTS.md`: what we measured and what it changed.
 
